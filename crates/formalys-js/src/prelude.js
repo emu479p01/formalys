@@ -410,6 +410,15 @@
       return new Query(this, tableNamed(name));
     }
     find(name, id) { return this.select(name).where('id', '=', id).firstOnly(); }
+    // The query of a function, as the server hands it over in args.query.
+    selectQuery(spec) {
+      if (!spec || typeof spec.table !== 'string' || !Array.isArray(spec.filters)) {
+        throw new ValidationError('selectQuery takes the query of the function, args.query');
+      }
+      const query = this.select(spec.table);
+      for (const filter of spec.filters) query.where(filter.field, filter.op, filter.value);
+      return query;
+    }
     tts(fn) {
       host('tts.begin', {});
       let result;

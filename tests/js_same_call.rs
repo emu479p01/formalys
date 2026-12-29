@@ -13,7 +13,11 @@ use js::*;
 use serde_json::{Value, json};
 use std::{net::TcpListener, thread, time::Duration};
 
-async fn site(label: &str, rules: &str, functions: &[(&str, &str, &str)]) -> (Dir, axum::Router, String) {
+async fn site(
+    label: &str,
+    rules: &str,
+    functions: &[(&str, &str, &str)],
+) -> (Dir, axum::Router, String) {
     let (dir, app, owner) = owner_site(label).await;
     publish(
         &app,
@@ -67,11 +71,27 @@ fn ok(reply: &Reply) -> Value {
 }
 
 async fn read(app: &axum::Router, owner: &str, table: &str, id: i64) -> Value {
-    ok(&send(app, "GET", &format!("/api/data/{table}/{id}"), None, Some(owner), None).await)
+    ok(&send(
+        app,
+        "GET",
+        &format!("/api/data/{table}/{id}"),
+        None,
+        Some(owner),
+        None,
+    )
+    .await)
 }
 
 async fn patch(app: &axum::Router, owner: &str, table: &str, id: i64, body: Value) -> Reply {
-    send(app, "PATCH", &format!("/api/data/{table}/{id}"), Some(body), Some(owner), None).await
+    send(
+        app,
+        "PATCH",
+        &format!("/api/data/{table}/{id}"),
+        Some(body),
+        Some(owner),
+        None,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -80,8 +100,12 @@ async fn a_function_saves_a_record_that_its_line_handler_updated() {
 ctx.newRecord('SALES_Line', { orderId: order.id, amount: 10 }).insert();
 order.set('title', 'Ready').update();
 return { id: order.id, total: order.get('total') };";
-    let (_dir, app, owner) =
-        site("same-call-line", LINE_TOTALS, &[("SALES_Make", "transactional", code)]).await;
+    let (_dir, app, owner) = site(
+        "same-call-line",
+        LINE_TOTALS,
+        &[("SALES_Make", "transactional", code)],
+    )
+    .await;
     let made = ok(&call(&app, &owner, "SALES_Make", json!({})).await);
     let order = read(&app, &owner, "SALES_Order", made["id"].as_i64().unwrap()).await;
     assert_eq!(order["title"], "Ready");
@@ -98,8 +122,12 @@ async fn an_inserted_handler_may_update_its_own_record_before_the_function_does(
         let code = "const order = ctx.newRecord('SALES_Order', { title: 'New' }).insert();
 order.set('title', 'Ready').update();
 return { id: order.id };";
-        let (_dir, app, owner) =
-            site("same-call-own", rules, &[("SALES_Make", "transactional", code)]).await;
+        let (_dir, app, owner) = site(
+            "same-call-own",
+            rules,
+            &[("SALES_Make", "transactional", code)],
+        )
+        .await;
         let made = ok(&call(&app, &owner, "SALES_Make", json!({})).await);
         let order = read(&app, &owner, "SALES_Order", made["id"].as_i64().unwrap()).await;
         assert_eq!(order["title"], "Ready", "{rules}");
@@ -116,10 +144,18 @@ a.set('title', 'A').update();
 b.set('note', 'B').update();
 a.set('total', 3).update();
 return { id: order.id };";
-    let (_dir, app, owner) = site("same-call-two", "", &[("SALES_Make", "transactional", code)]).await;
+    let (_dir, app, owner) = site(
+        "same-call-two",
+        "",
+        &[("SALES_Make", "transactional", code)],
+    )
+    .await;
     let made = ok(&call(&app, &owner, "SALES_Make", json!({})).await);
     let order = read(&app, &owner, "SALES_Order", made["id"].as_i64().unwrap()).await;
-    assert_eq!((&order["title"], &order["note"], &order["total"]), (&json!("A"), &json!("B"), &json!(3)));
+    assert_eq!(
+        (&order["title"], &order["note"], &order["total"]),
+        (&json!("A"), &json!("B"), &json!(3))
+    );
 }
 
 #[tokio::test]
@@ -150,10 +186,25 @@ return { ok: true };";
     tokio::time::sleep(Duration::from_millis(1000)).await;
     assert!(!running.is_finished(), "the call should still be waiting");
     let current = read(&app, &owner, "SALES_Order", id).await;
-    ok(&patch(&app, &owner, "SALES_Order", id, json!({"sys_version": current["sys_version"], "title": "theirs"})).await);
+    ok(&patch(
+        &app,
+        &owner,
+        "SALES_Order",
+        id,
+        json!({"sys_version": current["sys_version"], "title": "theirs"}),
+    )
+    .await);
     let finished = running.await.unwrap();
-    assert_eq!(finished.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", String::from_utf8_lossy(&finished.body));
-    assert_eq!(read(&app, &owner, "SALES_Order", id).await["title"], "theirs");
+    assert_eq!(
+        finished.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        String::from_utf8_lossy(&finished.body)
+    );
+    assert_eq!(
+        read(&app, &owner, "SALES_Order", id).await["title"],
+        "theirs"
+    );
 }
 
 #[tokio::test]
@@ -168,17 +219,50 @@ kernel.events.on('SALES_Line', 'onInserted', (e) => {
     let created = ok(&record(&app, &owner, "SALES_Order", json!({"title": "one"})).await);
     let id = created["id"].as_i64().unwrap();
     assert_eq!(created["note"], "i");
-    let updated = ok(&patch(&app, &owner, "SALES_Order", id, json!({"sys_version": created["sys_version"], "title": "two"})).await);
+    let updated = ok(&patch(
+        &app,
+        &owner,
+        "SALES_Order",
+        id,
+        json!({"sys_version": created["sys_version"], "title": "two"}),
+    )
+    .await);
     assert_eq!(updated["note"], "u");
-    let lines = ok(&patch(&app, &owner, "SALES_Order", id, json!({"sys_version": updated["sys_version"],
-        "_fw_lines": {"SALES_Line": [{"amount": 4}]}})).await);
+    let lines = ok(&patch(
+        &app,
+        &owner,
+        "SALES_Order",
+        id,
+        json!({"sys_version": updated["sys_version"],
+        "_fw_lines": {"SALES_Line": [{"amount": 4}]}}),
+    )
+    .await);
     assert_eq!(lines["total"], 4);
-    ok(&patch(&app, &owner, "SALES_Order", id, json!({"sys_version": lines["sys_version"], "title": "three"})).await);
-    let with_lines = ok(&record(&app, &owner, "SALES_Order", json!({"title": "l",
-        "_fw_lines": {"SALES_Line": [{"amount": 2}]}})).await);
+    ok(&patch(
+        &app,
+        &owner,
+        "SALES_Order",
+        id,
+        json!({"sys_version": lines["sys_version"], "title": "three"}),
+    )
+    .await);
+    let with_lines = ok(&record(
+        &app,
+        &owner,
+        "SALES_Order",
+        json!({"title": "l",
+        "_fw_lines": {"SALES_Line": [{"amount": 2}]}}),
+    )
+    .await);
     assert_eq!(with_lines["total"], 2);
-    ok(&patch(&app, &owner, "SALES_Order", with_lines["id"].as_i64().unwrap(),
-        json!({"sys_version": with_lines["sys_version"], "title": "m"})).await);
+    ok(&patch(
+        &app,
+        &owner,
+        "SALES_Order",
+        with_lines["id"].as_i64().unwrap(),
+        json!({"sys_version": with_lines["sys_version"], "title": "m"}),
+    )
+    .await);
 }
 
 #[tokio::test]
@@ -191,9 +275,17 @@ kernel.events.on('SALES_Order', 'onInserting', (e) => { e.record.set('total', e.
     let code = "if (args.mark) ctx.mark = args.mark;
 const line = ctx.newRecord('SALES_Line', {}).insert();
 return { amount: line.get('amount'), nested: ctx.select('SALES_Order').orderBy('id', 'desc').firstOnly().get('total') };";
-    let (_dir, app, owner) = site("same-call-ctx", rules, &[("SALES_Mark", "transactional", code)]).await;
+    let (_dir, app, owner) = site(
+        "same-call-ctx",
+        rules,
+        &[("SALES_Mark", "transactional", code)],
+    )
+    .await;
     let marked = ok(&call(&app, &owner, "SALES_Mark", json!({"mark": 7})).await);
-    assert_eq!((&marked["amount"], &marked["nested"]), (&json!(7), &json!(7)));
+    assert_eq!(
+        (&marked["amount"], &marked["nested"]),
+        (&json!(7), &json!(7))
+    );
     let next = ok(&call(&app, &owner, "SALES_Mark", json!({})).await);
     assert_eq!((&next["amount"], &next["nested"]), (&json!(0), &json!(0)));
 }

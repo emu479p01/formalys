@@ -26,7 +26,7 @@ This is a safety net, not a guarantee: a function can still transform a value, s
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/action/{name}", post(invoke))
+        .route("/api/action/{name}", post(invoke).get(describe))
         .route(
             "/api/system/functions/{name}/secret-fields",
             get(list_secret_fields).post(grant_secret_field),
@@ -147,6 +147,24 @@ async fn revoke_secret_field(
             Ok(Json(json!({"ok": true})))
         })
         .await
+}
+
+async fn describe(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(name): Path<String>,
+    session: Option<Extension<SessionBinding>>,
+) -> ApiResult<Json<Value>> {
+    let Extension(session) = session.ok_or_else(ApiError::not_found)?;
+    let action = Action {
+        caller,
+        session,
+        name,
+        args: Value::Null,
+        state_dir: state.instance.state_dir.clone(),
+        environment: state.instance.environment,
+    };
+    state.db(move |db| action.describe(db)).await.map(Json)
 }
 
 async fn invoke(

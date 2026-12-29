@@ -1,4 +1,4 @@
-use super::{host_api::DataHost, worker};
+use super::{host_api::DataHost, params, worker};
 use crate::{
     access::{ActorVia, Environment, PolicyGrants, app_grant, eval, record_audit},
     auth::{Caller, SessionBinding, store},
@@ -52,6 +52,15 @@ impl Action {
     pub(crate) fn prepare(mut self, db: &Connection) -> ApiResult<Prepared> {
         let registry = live_registry(&self.state_dir, db).map_err(|_| ApiError::internal())?;
         let owner = self.authorize(db, &registry)?;
+        let subject = params::Subject {
+            account_id: self.caller.account_id,
+            email: &self.caller.email,
+            owner,
+            environment: self.environment,
+            state_dir: &self.state_dir,
+        };
+        let args = std::mem::take(&mut self.args);
+        self.args = params::check_arguments(db, &registry, &subject, &self.name, args)?;
         let function = registry.function(&self.name);
         let asynchronous = function.and_then(|f| f.execution_mode.as_deref()) == Some("async");
         let verified = Authorized {
@@ -86,6 +95,13 @@ impl Action {
             disclosed: RefCell::new(Vec::new()),
         };
         self.invoke(&verified, &mut host).map(Prepared::Completed)
+    }
+
+    /// The contract of the function, under the same rights as running it.
+    pub(crate) fn describe(self, db: &Connection) -> ApiResult<Value> {
+        let registry = live_registry(&self.state_dir, db).map_err(|_| ApiError::internal())?;
+        self.authorize(db, &registry)?;
+        params::contract(&registry, &self.name)
     }
 
     fn authorize(&self, db: &Connection, registry: &Registry) -> ApiResult<bool> {

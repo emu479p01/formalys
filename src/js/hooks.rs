@@ -51,7 +51,11 @@ impl<'a> ScriptHooks<'a> {
     pub(crate) fn note_write(&self, table: &str, before: &Record, after: &Record) {
         self.with_worker(|worker| {
             worker.writes.insert(
-                (table.into(), number(after, "id"), number(after, "sys_version")),
+                (
+                    table.into(),
+                    number(after, "id"),
+                    number(after, "sys_version"),
+                ),
                 (fingerprint(before), fingerprint(after)),
             );
         });

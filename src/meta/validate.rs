@@ -6,6 +6,7 @@ use super::registry::{Registry, RegistryParts};
 use super::report_layout::validate_report_layout;
 use super::schema::validate_artifact;
 use super::types::*;
+use crate::js::params;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -843,6 +844,44 @@ fn validate_references(
         .filter(|((kind, _), _)| kind == "chart")
         .map(|((_, name), value)| (name.as_str(), value))
         .collect();
+
+    for ((kind, name), form) in bases.iter().filter(|((kind, _), _)| kind == "form") {
+        let table = form.get("table").and_then(Value::as_str).unwrap_or("");
+        for action in form
+            .get("actions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if action
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind != "function")
+                || action.get("picker").is_some()
+            {
+                continue;
+            }
+            let target = action
+                .get("target")
+                .or_else(|| action.get("action"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let Some(other) = bases
+                .get(&owner_key("function", target))
+                .and_then(|function| function.get("recordTable"))
+                .and_then(Value::as_str)
+                && other != table
+            {
+                errors.push(err(
+                    kind,
+                    name,
+                    format!(
+                        "Form '{name}': function '{target}' works on a record of '{other}', not '{table}'"
+                    ),
+                ));
+            }
+        }
+    }
 
     for ((kind, name), table) in bases.iter().filter(|((kind, _), _)| kind == "table") {
         let mut seen = HashSet::new();
@@ -1767,6 +1806,7 @@ fn validate_references(
     }
 
     for ((kind, name), function) in bases.iter().filter(|((kind, _), _)| kind == "function") {
+        validate_function_inputs(function, name, bases, &tables, artifact_app, apps, errors);
         if let Some(image) = function.get("imageInput") {
             let table = image.get("table").and_then(Value::as_str).unwrap_or("");
             if !tables.contains_key(table) || table.starts_with("FW_") {
@@ -1843,6 +1883,129 @@ fn require_depends(
             artifact,
             format!("App '{source_app}' must depend on '{target_app}' to use '{target}'"),
         ));
+    }
+}
+
+/// The parameters, record table and query a function declares.
+fn validate_function_inputs(
+    function: &Value,
+    name: &str,
+    bases: &HashMap<(String, String), Value>,
+    tables: &HashMap<&str, &Value>,
+    artifact_app: &OwnerMap,
+    apps: &HashMap<String, AppManifest>,
+    errors: &mut Vec<RegistryError>,
+) {
+    let kind = "function";
+    let Some(definition) = parse::<FunctionMeta>(function) else {
+        return;
+    };
+    let choices = |enum_name: &str| -> Vec<i64> {
+        bases
+            .get(&owner_key("enum", enum_name))
+            .and_then(|item| item.get("values"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("value").and_then(Value::as_i64))
+            .collect()
+    };
+    let known_table = |table: &str, errors: &mut Vec<RegistryError>| {
+        if !tables.contains_key(table) || table.starts_with("FW_") {
+            errors.push(err(kind, name, format!("{name}: unknown table '{table}'")));
+            return false;
+        }
+        require_depends(name, table, artifact_app, apps, errors, kind, "table");
+        true
+    };
+    let image = definition
+        .image_input
+        .as_ref()
+        .and_then(|image| image.get("recordIdArgument"))
+        .and_then(Value::as_str);
+    let mut seen = HashSet::new();
+    for parameter in definition.parameters.iter().flatten() {
+        let label = format!("{name}: parameter '{}'", parameter.name);
+        let refuse = |reason: &str, errors: &mut Vec<RegistryError>| {
+            errors.push(err(kind, name, format!("{label} {reason}")));
+        };
+        if ["recordId", "id", "query", "attachmentIds", "__proto__"].contains(&&*parameter.name)
+            || image == Some(parameter.name.as_str())
+        {
+            refuse("uses a reserved name", errors);
+        }
+        if !seen.insert(parameter.name.as_str()) {
+            refuse("is declared twice", errors);
+        }
+        let mut allowed = Vec::new();
+        if parameter.kind == "enum" {
+            let enum_name = parameter.enum_name.as_deref().unwrap_or("");
+            if bases.contains_key(&owner_key("enum", enum_name)) {
+                require_depends(name, enum_name, artifact_app, apps, errors, kind, "enum");
+                allowed = choices(enum_name);
+            } else {
+                refuse("needs a known enumName", errors);
+                continue;
+            }
+        }
+        if parameter.kind == "reference" {
+            match parameter.table.as_deref() {
+                Some(table) => {
+                    known_table(table, errors);
+                }
+                None => refuse("needs a table", errors),
+            }
+        }
+        if let Some(default) = &parameter.default {
+            let value_kind = if parameter.kind == "text" {
+                "string"
+            } else {
+                &parameter.kind
+            };
+            if params::check_typed(value_kind, &allowed, default).is_err() {
+                refuse("has a default that does not fit its type", errors);
+            }
+        }
+    }
+    if let Some(table) = definition.record_table.as_deref() {
+        known_table(table, errors);
+    }
+    let Some(query) = &definition.query else {
+        return;
+    };
+    if !known_table(&query.table, errors) {
+        return;
+    }
+    let Some(table) = tables
+        .get(query.table.as_str())
+        .and_then(|table| parse::<TableMeta>(table))
+    else {
+        return;
+    };
+    for filter in query.filters.iter().flatten() {
+        if filter.locked == Some(true) && filter.value.is_none() {
+            errors.push(err(
+                kind,
+                name,
+                format!("{name}: locked filter '{}' needs a value", filter.field),
+            ));
+        }
+        // Without a value only the field and the operator are checked.
+        let stand_in = serde_json::json!([]);
+        let value = match &filter.value {
+            Some(value) => Some(value),
+            None if filter.op == "IN" => {
+                if table.fields.iter().any(|field| field.name == filter.field) {
+                    continue;
+                }
+                Some(&stand_in)
+            }
+            None => None,
+        };
+        if let Err(error) = params::check_filter(&choices, &table, &filter.field, &filter.op, value)
+        {
+            errors.push(err(kind, name, format!("{name}: query: {}", error.message)));
+        }
     }
 }
 
