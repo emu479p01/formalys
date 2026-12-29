@@ -786,3 +786,54 @@ async fn lookup_ids_enforces_row_scope() {
     assert_eq!(rows[0]["id"], id1);
     assert_eq!(rows[0]["display"], "Allowed");
 }
+
+/// A script that sets a read-only field stays inside the caller's row scope.
+#[tokio::test]
+async fn a_script_insert_outside_the_row_scope_is_refused() {
+    use formalys::data::{DataOp, DataPolicy, open_crypto};
+    struct LogScope;
+    impl formalys::data::Grants for LogScope {
+        fn app_grant(&self, _: &Connection, _: i64, _: &str) -> formalys::access::AppGrant {
+            formalys::access::AppGrant {
+                open: true,
+                customize: false,
+            }
+        }
+        fn object_privilege(&self, _: &Connection, _: i64, _: &str, _: DataOp) -> bool {
+            true
+        }
+        fn row_scope(&self, _: &Connection, _: i64, table: &str) -> Option<(String, String)> {
+            (table == "SALES_Log").then(|| ("area".into(), "A".into()))
+        }
+    }
+
+    let h = harness();
+    seed_base(&h).await;
+    for artifact in [
+        json!({"kind":"table","name":"SALES_Log","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"area","type":"string","readOnly":true}]}),
+        json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Custom","layer":"CUS","code":"kernel.events.on('SALES_Item', 'onInserted', (e) => { e.ctx.newRecord('SALES_Log', { area: e.record.get('category') }).insert(); });"}),
+    ] {
+        let (status, body) = send(&h.app, "POST", "/api/designer/artifacts", Some(artifact)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    let mut db = Connection::open(h.dir.join("web.db")).unwrap();
+    let tx = db.transaction().unwrap();
+    let registry = formalys::data::live_registry(&h.dir, &tx).unwrap();
+    let crypto = open_crypto(&h.dir, &tx).unwrap();
+    let grants = LogScope;
+    let policy = DataPolicy {
+        environment: Environment::Dev,
+        owner: false,
+        account_id: 2,
+        email: "member@example.test",
+        via: formalys::access::ActorVia::Session,
+        grants: &grants,
+    };
+    let engine = Engine::new(&tx, &registry, &policy, &crypto);
+    engine
+        .create("SALES_Item", &json!({"name":"in","category":"A"}))
+        .unwrap();
+    let refused = engine.create("SALES_Item", &json!({"name":"out","category":"B"}));
+    assert!(refused.is_err(), "{refused:?}");
+}

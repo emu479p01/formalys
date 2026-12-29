@@ -38,6 +38,63 @@ const MOUNTS = {
   'ai-data': mountAiDataSection,
 };
 
+/** The width of the fade on the tab row; web/shell.css draws the same. */
+const TAB_FADE = 32;
+
+/** Which sides of a sideways scrolling tab row hide some of it. */
+export function hiddenTabSides(row) {
+  return {
+    left: row.scrollLeft > 1,
+    right: row.scrollWidth - row.clientWidth - row.scrollLeft > 1,
+  };
+}
+
+/** The scroll position that shows `tab` clear of both fades. */
+export function scrollForFocusedTab(row, tab, fade) {
+  const least = tab.offsetLeft + tab.offsetWidth + fade - row.clientWidth;
+  return Math.min(tab.offsetLeft - fade, Math.max(least, row.scrollLeft));
+}
+
+/** Fades the sides that hide tabs and keeps the open and the focused tab in view. */
+function watchTabRow(tabs) {
+  const update = () => {
+    const hidden = hiddenTabSides(tabs);
+    tabs.toggleAttribute?.('data-more-left', hidden.left);
+    tabs.toggleAttribute?.('data-more-right', hidden.right);
+  };
+  const onFocus = (event) => {
+    const tab = event.target.closest?.('.settings-tab');
+    if (tab) tabs.scrollLeft = scrollForFocusedTab(tabs, tab, TAB_FADE);
+    update();
+  };
+  let placed = null;
+  const showCurrent = () => {
+    const current = tabs.querySelector?.('[aria-current="page"]');
+    if (!current) return;
+    tabs.scrollLeft = current.offsetLeft - (tabs.clientWidth - current.offsetWidth) / 2;
+    placed = tabs.scrollLeft;
+    update();
+  };
+  const observer = globalThis.ResizeObserver ? new globalThis.ResizeObserver(update) : null;
+  observer?.observe(tabs);
+  for (const tab of tabs.children || []) observer?.observe(tab);
+  tabs.addEventListener?.('scroll', update, { passive: true });
+  tabs.addEventListener?.('focusin', onFocus);
+  // The page joins the document after this call, so the row has no size yet.
+  globalThis.requestAnimationFrame?.(() => {
+    showCurrent();
+    // Late fonts change the tab widths. A row the person has moved stays where it is.
+    globalThis.document?.fonts?.ready?.then(() => {
+      if (tabs.scrollLeft === placed) showCurrent();
+    });
+  });
+  return () => {
+    observer?.disconnect();
+    tabs.removeEventListener?.('scroll', update);
+    tabs.removeEventListener?.('focusin', onFocus);
+  };
+}
+
 export function mountSettingsView(container, context) {
   const sectionId = context.route.params.section || 'users';
   if (sectionId === 'account' || sectionId === 'password') {
@@ -81,14 +138,11 @@ export function mountSettingsView(container, context) {
   ]);
 
   container.appendChild(wrapper);
-  // On a phone the tabs are one row that scrolls: the open one is brought into view.
-  // The page joins the document after this call, so the row has no size yet.
-  const current = tabs.querySelector?.('[aria-current="page"]');
-  if (current) {
-    globalThis.requestAnimationFrame?.(() => {
-      tabs.scrollLeft = current.offsetLeft - (tabs.clientWidth - current.offsetWidth) / 2;
-    });
-  }
+  // On a phone the tabs are one row that scrolls.
+  const stopWatching = watchTabRow(tabs);
   const cleanup = MOUNTS[active.id](panelHost, context);
-  return typeof cleanup === 'function' ? cleanup : undefined;
+  return () => {
+    stopWatching();
+    if (typeof cleanup === 'function') cleanup();
+  };
 }

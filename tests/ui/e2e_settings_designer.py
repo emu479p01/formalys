@@ -134,6 +134,71 @@ def token_dialog_rows(page, origin):
     page.keyboard.press("Escape")
 
 
+TAB_ROW = """row => {
+    const shown = row.getBoundingClientRect();
+    const current = row.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const focused = document.activeElement.closest('.settings-tab')?.getBoundingClientRect();
+    const fade = 32;
+    const left = row.scrollLeft > 1, right = row.scrollWidth - row.clientWidth - row.scrollLeft > 1;
+    const clear = tab => tab.left >= shown.left + (left ? fade : 0) - 1 && tab.right <= shown.right - (right ? fade : 0) + 1;
+    return {
+        hidden: [left, right],
+        faded: [row.hasAttribute('data-more-left'), row.hasAttribute('data-more-right')],
+        mask: getComputedStyle(row).maskImage !== 'none',
+        current: clear(current),
+        focused: focused ? clear(focused) : null,
+    };
+}"""
+
+
+def settled_row(page):
+    page.wait_for_timeout(300)
+    return page.locator(tid("settings-tabs")).evaluate(TAB_ROW)
+
+
+def phone_tab_fades(page, origin):
+    """The row fades each side that hides tabs, and the open tab stays clear of the fade."""
+    for language in ("en", "th"):
+        page.set_viewport_size(DESKTOP)
+        visit(page, origin, "/settings/users", "users-table")
+        res = api(page, "PATCH", "/api/me/locale", {"locale": language})
+        assert res["status"] == 200, res
+        page.reload(wait_until="networkidle")
+        sections = page.locator(tid("settings-tabs")).locator("a").evaluate_all(
+            "tabs => tabs.map(tab => tab.getAttribute('href'))")
+        for width in (360, 390):
+            page.set_viewport_size({"width": width, "height": 844})
+            for place, href, hidden in (("first", sections[0], [False, True]),
+                                        ("middle", sections[len(sections) // 2], [True, True]),
+                                        ("last", sections[-1], [True, False])):
+                name = f"tabs-{language}-{width}-{place}"
+                page.goto(f"{origin}{href}", wait_until="networkidle")
+                row = settled_row(page)
+                shot(page, name)
+                assert row["hidden"] == hidden and row["faded"] == hidden, f"{name}: {row}"
+                assert row["mask"] and row["current"], f"{name}: {row}"
+                fits(page, name)
+        # Keyboard focus walks the whole row in both directions.
+        page.goto(f"{origin}{sections[0]}", wait_until="networkidle")
+        settled_row(page)
+        page.locator(tid("settings-tabs")).locator("a").first.focus()
+        for key in ["Tab"] * (len(sections) - 1) + ["Shift+Tab"] * (len(sections) - 1):
+            page.keyboard.press(key)
+            row = page.locator(tid("settings-tabs")).evaluate(TAB_ROW)
+            assert row["focused"], f"{language} {key}: {row}"
+            assert row["faded"] == row["hidden"] or settled_row(page)["faded"] == row["hidden"], row
+        shot(page, f"tabs-{language}-focus")
+    # A wide row hides nothing and has no fade.
+    page.set_viewport_size(DESKTOP)
+    visit(page, origin, "/settings/users", "users-table")
+    page.locator(tid("panel-toggle")).click()
+    row = settled_row(page)
+    assert row["faded"] == [False, False] and not row["mask"], row
+    page.locator(tid("panel-toggle")).click()
+    res = api(page, "PATCH", "/api/me/locale", {"locale": "en"})
+    assert res["status"] == 200, res
+
+
 def designer_scrolling(page, origin):
     page.set_viewport_size({"width": 1440, "height": 700})
     visit(page, origin, TABLE, "designer-artifact-editor")
@@ -170,7 +235,7 @@ def main():
             login_owner(page, origin)
             seed(page, origin)
             failed = []
-            for check in (settings_navigation, states_and_tables, token_dialog_rows, phone_details, designer_scrolling):
+            for check in (settings_navigation, states_and_tables, token_dialog_rows, phone_details, phone_tab_fades, designer_scrolling):
                 try:
                     check(page, origin)
                     print(f"  PASS {check.__name__}")
