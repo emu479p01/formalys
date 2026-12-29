@@ -4,6 +4,7 @@
 (function (io, programJson) {
   const { parse, stringify } = JSON;
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const PlainFunction = Function;
   const program = parse(programJson);
   const tables = new Map(program.tables.map((t) => [t.name, t]));
   const LOG_LINES = 100;
@@ -30,6 +31,8 @@
     thrown.set(token, error);
     let name = 'Error';
     let message;
+    // The engine throws a bare null when no memory is left for an error object.
+    if (error === null) return { name: 'InternalError', message: 'out of memory, or the script threw null', token };
     try {
       name = String((error && error.constructor && error.constructor.name) || 'Error');
       message = String(error && error.message !== undefined ? error.message : error);
@@ -237,7 +240,24 @@
       hookSets.get(table).push(set);
     },
   });
-  const actions = new Map();
+  // A function whose code was not sent with the program is fetched and compiled
+  // when code first asks for it.
+  const PENDING = Symbol('pending');
+  class Actions extends Map {
+    get(name) {
+      const value = super.get(name);
+      if (value !== PENDING) return value;
+      const handler = fetchFunction(name);
+      super.set(name, handler);
+      return handler;
+    }
+    #all() { for (const [name, value] of super.entries()) if (value === PENDING) this.get(name); }
+    values() { this.#all(); return super.values(); }
+    entries() { this.#all(); return super.entries(); }
+    forEach(callback, self) { this.#all(); return super.forEach(callback, self); }
+    [Symbol.iterator]() { return this.entries(); }
+  }
+  const actions = new Actions();
 
   // ---- records and queries ----
   const ALIASES = { sys_createdBy: 'createdBy', sys_createdAt: 'createdAt', sys_modifiedBy: 'modifiedBy', sys_modifiedAt: 'modifiedAt' };
@@ -275,12 +295,46 @@
     throw new TypeError('SQLite3 can only bind numbers, strings, bigints, buffers, and null');
   }
 
+  // One `ctx` for a function call or save and everything it causes. A worker
+  // serves one request, so nothing on it reaches another.
+  let shared = null;
+  const context = (user) => (shared ??= new DataContext(user));
+
   let records = new Map(); // handle -> record of the running request
   let handles = 0;
 
+  // ---- what a rollback takes back ----
+  // A script's object outlives the transaction level it was used in. It must not
+  // write to another row that got its id, or on top of a version that was rolled back.
+  // (A rolled back insert frees its id for the next one.)
+  const GONE = 'This record was rolled back. Load it again before changing it.';
+  let clock = 0; // orders loads against rollbacks and deletes
+  let levels = []; // open `tts` and write levels
+  const stale = new Map(); // row -> [after, upTo] pairs of load times that no longer fit it
+  const rowKey = (table, id) => `${table.name}:${id}`;
+  const openLevel = () => levels.push({ start: clock, saved: new Map(), wrote: new Set() });
+  function spoil(key, after) {
+    if (!stale.has(key)) stale.set(key, []);
+    stale.get(key).push([after, ++clock]);
+  }
+  function closeLevel(failed) {
+    const level = levels.pop();
+    const parent = levels[levels.length - 1];
+    if (failed) {
+      for (const key of level.wrote) spoil(key, level.start);
+      for (const [record, state] of level.saved) record.restore(state);
+    } else if (parent) {
+      for (const [record, state] of level.saved) if (!parent.saved.has(record)) parent.saved.set(record, state);
+      for (const key of level.wrote) parent.wrote.add(key);
+    }
+  }
+
   class Record {
     #ctx;
+    #loaded = 0;
+    #dead = false; // inserted in a level that was rolled back
     #values = new Map();
+    #changed = new Set(); // fields set by script since the last load or save
     #handle = null;
     constructor(ctx, table) {
       this.#ctx = ctx;
@@ -305,6 +359,7 @@
     set(field, value) {
       assertField(this.table, field);
       this.#values.set(storageField(field), value);
+      this.#changed.add(storageField(field));
       return this;
     }
     setMany(data) { for (const [k, v] of Object.entries(data)) this.set(k, v); return this; }
@@ -322,15 +377,58 @@
         this.#handle = ++handles;
         records.set(this.#handle, this);
       }
-      this.load(host(op, { table: this.table.name, handle: this.#handle, values: this.dump() }).values);
+      const id = this.id;
+      if (op !== 'insert' && (this.#dead || (id !== null
+          && stale.get(rowKey(this.table, id))?.some(([after, upTo]) => this.#loaded > after && this.#loaded <= upTo)))) {
+        throw new ValidationError(GONE);
+      }
+      const request = { table: this.table.name, handle: this.#handle, values: this.dump() };
+      if (op === 'update') request.changed = [...this.#changed];
+      openLevel();
+      levels[levels.length - 1].saved.set(this, {
+        values: new Map(this.#values),
+        changed: new Set(this.#changed),
+        loaded: this.#loaded,
+        dead: this.#dead || op === 'insert',
+      });
+      let done = false;
+      try {
+        const reply = host(op, request);
+        if (op !== 'delete') {
+          this.load(reply.values);
+          this.#changed.clear();
+          this.#dead = false;
+          levels[levels.length - 1].wrote.add(rowKey(this.table, this.id));
+        }
+        done = true;
+      } finally {
+        closeLevel(!done);
+      }
       return this;
+    }
+    // Internal: back to the state before the first write of a rolled back level.
+    // What the script set after its last write stays.
+    restore(state) {
+      const later = [...this.#changed].map((name) => [name, this.#values.get(name)]);
+      this.#values = new Map(state.values);
+      this.#changed = new Set(state.changed);
+      for (const [name, value] of later) {
+        this.#values.set(name, value);
+        this.#changed.add(name);
+      }
+      this.#loaded = state.loaded;
+      this.#dead = state.dead;
     }
     // Internal: exchange stored values with the parent.
     dump() {
       for (const [name, value] of this.#values) assertStorable(this.table, name, value);
       return Object.fromEntries(this.#values);
     }
-    load(values) { for (const [k, v] of Object.entries(values)) this.#values.set(k, v); return this; }
+    load(values) {
+      for (const [k, v] of Object.entries(values)) this.#values.set(k, v);
+      this.#loaded = ++clock;
+      return this;
+    }
     adopt(handle) { this.#handle = handle; records.set(handle, this); }
   }
 
@@ -400,17 +498,33 @@
       return new Query(this, tableNamed(name));
     }
     find(name, id) { return this.select(name).where('id', '=', id).firstOnly(); }
+    // The query of a function, as the server hands it over in args.query.
+    selectQuery(spec) {
+      if (!spec || typeof spec.table !== 'string' || !Array.isArray(spec.filters)) {
+        throw new ValidationError('selectQuery takes the query of the function, args.query');
+      }
+      const query = this.select(spec.table);
+      for (const filter of spec.filters) query.where(filter.field, filter.op, filter.value);
+      return query;
+    }
     tts(fn) {
       host('tts.begin', {});
+      openLevel();
       let result;
+      let done = false;
       try {
-        result = fn();
-        assertSynchronous(result, 'Transaction');
-      } catch (error) {
-        host('tts.rollback', {});
-        throw error;
+        try {
+          result = fn();
+          assertSynchronous(result, 'Transaction');
+        } catch (error) {
+          host('tts.rollback', {});
+          throw error;
+        }
+        host('tts.commit', {});
+        done = true;
+      } finally {
+        closeLevel(!done);
       }
-      host('tts.commit', {});
       return result;
     }
   }
@@ -463,54 +577,12 @@
     loadErrors.push({ kind, name: unit.name, error: `${label} '${unit.name}': ${message}` });
   };
 
-  // The tokens of the code, without comments. The literal text of a template
-  // string is skipped; the code inside `${...}` is kept.
-  function codeTokens(code) {
-    const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|\d[\d_]*(?:\.\d[\d_]*|\.)?|[^\s]/g;
-    // The rest of a template's text, up to its end or the next substitution.
-    const text = /(?:\\[\s\S]|\$(?!\{)|[^\\`$])*(`|\$\{)/y;
-    const braces = []; // for each open brace: does it close a substitution?
-    const source = [];
-    let match;
-    while ((match = tokens.exec(code))) {
-      const token = match[0];
-      if (token.startsWith('//') || token.startsWith('/*')) continue;
-      if (token === '{') braces.push(false);
-      const resumes = token === '}' && braces.pop();
-      if (resumes) match[0] = '`';
-      source.push(match);
-      if (token !== '`' && !resumes) continue;
-      text.lastIndex = tokens.lastIndex;
-      const end = text.exec(code)?.[1];
-      // A backtick that nothing closes is not a template: leave what follows.
-      if (!end) continue;
-      if (end === '${') braces.push(true);
-      tokens.lastIndex = text.lastIndex;
-    }
-    return source;
-  }
-
-  // Product programs reject unsupported integrations at publication. Strip
-  // comments and quoted strings before scanning, preserving source line offsets.
+  // Product programs reject unsupported integrations at publication. What is
+  // stored passed it, so a worker that serves requests does not look again.
   function checkSource(unit) {
-    if (!program.authorizeCreate) return;
-    const source = codeTokens(unit.code);
-    const forbidden = new Set(['require', 'process', 'module', 'exports', 'import', 'fetch', 'XMLHttpRequest',
-      'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'TextEncoder',
-      'TextDecoder', 'structuredClone', 'crypto', 'eval', 'Function', 'globalThis']);
-    for (let i = 0; i < source.length; ++i) {
-      const { 0: token, index } = source[i];
-      const before = source[i - 1]?.[0];
-      const next = source[i + 1]?.[0];
-      const member = source[i + 2]?.[0];
-      // `row.URL`, `row?.URL` and `{ URL: 1 }` only name a property. `...URL` does not.
-      if ((before === '.' && source[i - 2]?.[0] !== '.') || (next === ':' && (before === '{' || before === ','))) continue;
-      if (forbidden.has(token) || (token === 'kernel' && !(next === '.' && ['actions', 'events', 'hooks'].includes(member)))) {
-        const line = unit.code.slice(0, index).split(/\n|\r/).length;
-        const name = token === 'kernel' && next === '.' ? `kernel.${member}` : token;
-        throw new ScriptUnsupportedError(`line ${line}: ${name} is not available in the isolated script runtime`);
-      }
-    }
+    if (!program.checkWords) return;
+    const found = io.check(unit.code);
+    if (found) throw new ScriptUnsupportedError(`${found} is not available in the isolated script runtime`);
   }
 
   for (const script of program.scripts) {
@@ -523,56 +595,77 @@
     }
   }
   const modes = new Map();
+  function compile(f) {
+    const mode = f.mode;
+    const Constructor = mode === 'async' ? AsyncFunction : PlainFunction;
+    checkSource(f);
+    const fn = new Constructor('ctx', 'args', 'kernel', 'services', f.code);
+    let handler = (ctx, args, s) => fn(ctx, args, kernel, s);
+    for (const extension of f.extensions) {
+      if (!extension.code) continue;
+      let extensionFn;
+      try {
+        checkSource(extension);
+        extensionFn = new Constructor('ctx', 'args', 'next', 'kernel', 'services', extension.code);
+      } catch (error) {
+        if (program.authorizeCreate) {
+          fail('functionExtension', extension, 'Function extension', error);
+          throw new ScriptUnsupportedError('Function extension did not compile');
+        }
+        throw error;
+      }
+      const nextHandler = handler;
+      const twice = () => new ValidationError(`Function extension '${extension.name}' called next() more than once`);
+      const once = () => new ValidationError(`Function extension '${extension.name}' must call next() exactly once`);
+      if (mode === 'async') {
+        handler = async (ctx, args, s) => {
+          let calls = 0;
+          const next = async (nextArgs = args) => {
+            if (++calls > 1) throw twice();
+            return await nextHandler(ctx, nextArgs, s);
+          };
+          const result = await extensionFn(ctx, args, next, kernel, s);
+          if (calls !== 1) throw once();
+          return result;
+        };
+      } else {
+        handler = (ctx, args, s) => {
+          let calls = 0;
+          const next = (nextArgs = args) => {
+            if (++calls > 1) throw twice();
+            return nextHandler(ctx, nextArgs, s);
+          };
+          const result = extensionFn(ctx, args, next, kernel, s);
+          if (calls !== 1) throw once();
+          return result;
+        };
+      }
+    }
+    return handler;
+  }
+
+  class ScriptLoadError extends Error {}
+  // Asks the parent past `host`: loading code is not a call of the script.
+  function fetchFunction(name) {
+    io.send(stringify({ t: 'code', name }));
+    const f = parse(io.recv());
+    try {
+      return compile(f);
+    } catch (error) {
+      throw new ScriptLoadError(`Function '${name}': ${error && error.message}`);
+    }
+  }
+
   for (const f of program.functions) {
+    if (f.lazy) {
+      actions.set(f.name, PENDING);
+      modes.set(f.name, f.mode);
+      continue;
+    }
     if (!f.code) continue;
     try {
-      const mode = f.mode;
-      const Constructor = mode === 'async' ? AsyncFunction : Function;
-      checkSource(f);
-      const fn = new Constructor('ctx', 'args', 'kernel', 'services', f.code);
-      let handler = (ctx, args, s) => fn(ctx, args, kernel, s);
-      for (const extension of f.extensions) {
-        if (!extension.code) continue;
-        let extensionFn;
-        try {
-          checkSource(extension);
-          extensionFn = new Constructor('ctx', 'args', 'next', 'kernel', 'services', extension.code);
-        } catch (error) {
-          if (program.authorizeCreate) {
-            fail('functionExtension', extension, 'Function extension', error);
-            throw new ScriptUnsupportedError('Function extension did not compile');
-          }
-          throw error;
-        }
-        const nextHandler = handler;
-        const twice = () => new ValidationError(`Function extension '${extension.name}' called next() more than once`);
-        const once = () => new ValidationError(`Function extension '${extension.name}' must call next() exactly once`);
-        if (mode === 'async') {
-          handler = async (ctx, args, s) => {
-            let calls = 0;
-            const next = async (nextArgs = args) => {
-              if (++calls > 1) throw twice();
-              return await nextHandler(ctx, nextArgs, s);
-            };
-            const result = await extensionFn(ctx, args, next, kernel, s);
-            if (calls !== 1) throw once();
-            return result;
-          };
-        } else {
-          handler = (ctx, args, s) => {
-            let calls = 0;
-            const next = (nextArgs = args) => {
-              if (++calls > 1) throw twice();
-              return nextHandler(ctx, nextArgs, s);
-            };
-            const result = extensionFn(ctx, args, next, kernel, s);
-            if (calls !== 1) throw once();
-            return result;
-          };
-        }
-      }
-      actions.set(f.name, handler);
-      modes.set(f.name, mode);
+      actions.set(f.name, compile(f));
+      modes.set(f.name, f.mode);
     } catch (error) {
       fail('function', f, 'Function', error);
     }
@@ -581,7 +674,7 @@
   // ---- requests ----
   function runHandlers(frame) {
     const table = tableNamed(frame.table);
-    const ctx = new DataContext(request.user);
+    const ctx = context(request.user);
     let record = frame.handle != null ? records.get(frame.handle) : undefined;
     if (!record || record.table !== table) {
       if (frame.kind === 'init') record = initRecord(ctx, table, frame.values, true);
@@ -599,6 +692,11 @@
     } else if (frame.kind === 'event') {
       const { event } = frame;
       const cancellable = PRE_EVENTS.includes(event);
+      // A handler can load the row before the write that made it is finished, so
+      // a rollback has to know the row even if that write never succeeds.
+      if ((event === 'onInserted' || event === 'onUpdated') && levels.length) {
+        levels[levels.length - 1].wrote.add(rowKey(table, frame.values.id));
+      }
       const args = {
         table: table.name,
         event,
@@ -643,6 +741,8 @@
     request = { user: frame.user, closed: false, late: null };
     outcome = null;
     records = new Map();
+    levels = [];
+    stale.clear();
     thrown.clear();
     const ok = (value) => { outcome = { t: 'done', ok: true, value }; };
     const no = (error) => { outcome = { t: 'done', ok: false, error: encodeError(error) }; };
@@ -650,7 +750,7 @@
       if (frame.t === 'dispatch') return ok(runHandlers(frame));
       const action = actions.get(frame.name);
       if (!action) throw Object.assign(new ValidationError(`Unknown action '${frame.name}'`), { statusCode: 404 });
-      const ctx = new DataContext(frame.user);
+      const ctx = context(frame.user);
       if (modes.get(frame.name) === 'async') {
         Promise.resolve(action(ctx, frame.args, services)).then(ok, no);
       } else {

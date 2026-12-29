@@ -309,3 +309,19 @@ async fn a_script_refusal_at_apply_names_the_script_only_to_the_master_admin() {
         }
     }
 }
+
+/// Running out of memory is not a passing trouble: the preview says so, and why.
+#[tokio::test]
+async fn a_preview_says_when_the_engine_runs_out_of_memory() {
+    let (_dir, app, owner) = owner_site("publish-memory").await;
+    let code = "const held = [];\nfor (;;) held.push(new ArrayBuffer(8 << 20));";
+    let reply = preview(&app, &owner, rules(code)).await;
+    let body = reply.json();
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["diagnostics"][0]["code"], "script_out_of_memory",
+        "{body}"
+    );
+    let message = body["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("limit is 64 MiB"), "{message}");
+}

@@ -10,6 +10,7 @@ Who may manage an instance, how to let someone change an app, how to give a prog
 - [App Admin](#app-admin)
 - [Invites](#invites)
 - [View tokens](#view-tokens)
+- [Function tokens](#function-tokens)
 - [Disk space of deleted files](#disk-space-of-deleted-files)
 - [Remove an application](#remove-an-application)
 
@@ -59,6 +60,15 @@ A view token lets another program read views without signing in. Only a Master A
 - A token reads with the rights of the account that created it.
 - For a program behind Cloudflare Access, see [API access](api-access.md#behind-cloudflare-access).
 - **Revoke:** the token stops working at once. The list keeps it as revoked.
+
+## Function tokens
+
+A function token lets another system run chosen functions without signing in. Only a Master Admin manages tokens, in **Settings → Function Tokens**.
+
+- **Create token:** give it a name, choose up to 100 functions, the account it runs as and an expiry. The secret is shown once.
+- **Runs as:** an account that is not a Master Admin, or yourself. The functions run with the present rights of that account, and records show it as their author. Prefer a separate account for each outside system. A token that runs as yourself has full rights inside its functions.
+- **It ends** when you revoke it, when it expires, when either account is disabled, or when its creator is no longer a Master Admin.
+- How a program uses it: [API access](api-access.md#run-a-function).
 
 ## Disk space of deleted files
 

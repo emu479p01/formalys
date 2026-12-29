@@ -1,8 +1,10 @@
 //! Parent side: starts a worker and serves its requests through a [`Host`].
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -11,7 +13,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::protocol::{read_frame, write_frame};
-use crate::{Limits, Mode, Program, ScriptError};
+use crate::{Limits, Mode, Prepared, Program, ScriptError};
 
 /// How to start the worker: normally the current binary with a hidden argument.
 #[derive(Clone, Debug)]
@@ -78,6 +80,8 @@ struct Frame {
     #[serde(default)]
     op: String,
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     params: Value,
     #[serde(default)]
     errors: Vec<LoadError>,
@@ -99,20 +103,61 @@ struct Running {
 
 pub struct Worker {
     child: Child,
-    to_worker: Option<Sender<Vec<u8>>>,
+    to_worker: Option<Sender<Outgoing>>,
+    program: Arc<Prepared>,
     from_worker: Receiver<std::io::Result<Vec<u8>>>,
     limits: Limits,
     user: String,
     running: Option<Running>,
-    modes: Vec<(String, Mode)>,
     /// Actions that run without a surrounding transaction.
-    asynchronous: Vec<String>,
+    asynchronous: HashSet<String>,
     actions: Vec<String>,
     dead: bool,
+    /// Rows written during this request, keyed by table, id and row version:
+    /// a fingerprint of the row before and after that write.
+    pub writes: Journal,
 }
 
-/// Largest script program the worker accepts.
-pub(crate) const LOAD_BYTES: usize = 64 << 20;
+type Row = (String, i64, i64);
+
+/// The writes of one request. A rolled back level takes its entries with it.
+#[derive(Default)]
+pub struct Journal {
+    entries: std::collections::HashMap<Row, (u64, u64)>,
+    undo: Vec<(Row, Option<(u64, u64)>)>,
+    /// Where each open script transaction began.
+    levels: Vec<usize>,
+}
+
+impl Journal {
+    pub fn insert(&mut self, row: Row, fingerprints: (u64, u64)) {
+        let before = self.entries.insert(row.clone(), fingerprints);
+        self.undo.push((row, before));
+    }
+
+    pub fn get(&self, row: &Row) -> Option<&(u64, u64)> {
+        self.entries.get(row)
+    }
+
+    fn rewind(&mut self, to: usize) {
+        while self.undo.len() > to {
+            match self.undo.pop() {
+                Some((row, Some(before))) => self.entries.insert(row, before),
+                Some((row, None)) => self.entries.remove(&row),
+                None => None,
+            };
+        }
+    }
+}
+
+/// Largest script program the worker accepts: the code limit of an instance as
+/// JSON text, with room for escapes and table definitions.
+pub const LOAD_BYTES: usize = 256 << 20;
+
+enum Outgoing {
+    Frame(String),
+    Program(Arc<Prepared>),
+}
 
 fn fatal(name: &str, message: impl Into<String>) -> ScriptError {
     ScriptError::new(name, message)
@@ -124,6 +169,15 @@ impl Worker {
     pub fn spawn(
         command: &WorkerCommand,
         program: &Program,
+        limits: Limits,
+    ) -> Result<(Self, Vec<LoadError>), ScriptError> {
+        Self::start_prepared(command, Arc::new(Prepared::to_check(program)), limits)
+    }
+
+    /// [`Self::spawn`] for a program that is already written out.
+    pub fn start_prepared(
+        command: &WorkerCommand,
+        program: Arc<Prepared>,
         mut limits: Limits,
     ) -> Result<(Self, Vec<LoadError>), ScriptError> {
         limits.depth = limits.depth.min(Limits::MAX_DEPTH);
@@ -145,10 +199,14 @@ impl Worker {
         // Threads so that neither direction can block past the deadline.
         let mut stdin = child.stdin.take().expect("piped");
         let mut stdout = child.stdout.take().expect("piped");
-        let (to_worker, outgoing) = channel::<Vec<u8>>();
+        let (to_worker, outgoing) = channel::<Outgoing>();
         std::thread::spawn(move || {
             for frame in outgoing {
-                if write_frame(&mut stdin, &frame).is_err() || stdin.flush().is_err() {
+                let body = match &frame {
+                    Outgoing::Frame(text) => text.as_bytes(),
+                    Outgoing::Program(program) => program.wire.as_bytes(),
+                };
+                if write_frame(&mut stdin, body).is_err() || stdin.flush().is_err() {
                     break;
                 }
             }
@@ -168,27 +226,27 @@ impl Worker {
         let mut worker = Self {
             child,
             to_worker: Some(to_worker),
+            program: program.clone(),
             from_worker,
             limits,
             user: String::new(),
             running: None,
-            modes: program
-                .functions
-                .iter()
-                .map(|f| (f.name.clone(), f.mode))
-                .collect(),
-            asynchronous: Vec::new(),
+            asynchronous: HashSet::new(),
             actions: Vec::new(),
             dead: false,
+            writes: Default::default(),
         };
         // The program comes from the metadata store, not from a request, so it
         // has its own, larger bound.
-        let load = json!({ "limits": limits, "program": program }).to_string();
-        if load.len() > LOAD_BYTES {
+        if program.wire.len() > LOAD_BYTES {
             return Err(worker.kill(fatal("RangeError", "scripts exceed the load limit")));
         }
-        worker.deliver(load)?;
+        worker.deliver(Outgoing::Frame(json!(limits).to_string()))?;
+        worker.deliver(Outgoing::Program(program))?;
         worker.start(Mode::Transactional);
+        if let Some(running) = worker.running.as_mut() {
+            running.deadline = Instant::now() + Duration::from_millis(limits.load_wall_ms);
+        }
         let loaded = worker.receive();
         worker.running = None;
         let loaded = loaded?;
@@ -198,12 +256,9 @@ impl Worker {
         for action in loaded.actions {
             // Without a transaction only if the metadata says async and the
             // worker registered that very function.
-            let declared = worker
-                .modes
-                .iter()
-                .any(|(n, m)| n == &action.name && *m == Mode::Async);
+            let declared = worker.program.modes.get(&action.name) == Some(&Mode::Async);
             if declared && action.mode == Mode::Async {
-                worker.asynchronous.push(action.name.clone());
+                worker.asynchronous.insert(action.name.clone());
             }
             worker.actions.push(action.name);
         }
@@ -215,10 +270,20 @@ impl Worker {
         !self.dead
     }
 
+    /// Whether the process of a worker that waited for its request is gone.
+    pub fn has_exited(&mut self) -> bool {
+        self.dead || !matches!(self.child.try_wait(), Ok(None))
+    }
+
     pub fn remaining_time(&self) -> Duration {
         self.running.as_ref().map_or(Duration::ZERO, |request| {
             request.deadline.saturating_duration_since(Instant::now())
         })
+    }
+
+    /// The elapsed time of the next request, for a worker loaded ahead of it.
+    pub fn set_wall_ms(&mut self, wall_ms: u64) {
+        self.limits.wall_ms = wall_ms;
     }
 
     pub fn actions(&self) -> &[String] {
@@ -240,7 +305,7 @@ impl Worker {
     ) -> Result<Invocation, ScriptError> {
         let args: &RawValue =
             serde_json::from_str(args).map_err(|e| fatal("ValidationError", e.to_string()))?;
-        let mode = if self.asynchronous.iter().any(|n| n == name) {
+        let mode = if self.asynchronous.contains(name) {
             Mode::Async
         } else {
             Mode::Transactional
@@ -385,6 +450,13 @@ impl Worker {
                     };
                     self.send(reply.to_string())?;
                 }
+                "code" => {
+                    let code = self.program.on_demand.get(&frame.name).cloned();
+                    let Some(code) = code else {
+                        return Err(self.kill(fatal("ProtocolError", "unknown function")));
+                    };
+                    self.deliver(Outgoing::Frame(code))?;
+                }
                 _ => return Err(self.kill(fatal("ProtocolError", "unexpected frame"))),
             }
         }
@@ -405,6 +477,7 @@ impl Worker {
         match op {
             "tts.begin" => {
                 host.begin()?;
+                self.writes.levels.push(self.writes.undo.len());
                 self.running.as_mut().expect("running").open += 1;
                 Ok(Value::Null)
             }
@@ -413,6 +486,12 @@ impl Worker {
                     return Err(self.kill(fatal("ProtocolError", "unbalanced transaction")));
                 }
                 running.open -= 1;
+                let began = self.writes.levels.pop();
+                if op == "tts.rollback"
+                    && let Some(began) = began
+                {
+                    self.writes.rewind(began);
+                }
                 if op == "tts.commit" {
                     host.commit()?;
                 } else {
@@ -431,7 +510,15 @@ impl Worker {
                 "services are only available in async functions, outside transactions",
             )),
             "authorizeRead" | "authorizeCreate" | "insert" | "update" | "delete" | "query"
-            | "count" | "existsBeyond" | "http" | "email" => host.call(self, op, params),
+            | "count" | "existsBeyond" | "http" | "email" => {
+                // A refused write is rolled back, with what its handlers wrote.
+                let began = self.writes.undo.len();
+                let reply = host.call(self, op, params);
+                if reply.is_err() {
+                    self.writes.rewind(began);
+                }
+                reply
+            }
             _ => Err(self.kill(fatal("ProtocolError", "unknown host operation"))),
         }
     }
@@ -440,14 +527,14 @@ impl Worker {
         if frame.len() > self.limits.frame_bytes {
             return Err(self.kill(fatal("RangeError", "input exceeds the frame limit")));
         }
-        self.deliver(frame)
+        self.deliver(Outgoing::Frame(frame))
     }
 
-    fn deliver(&mut self, frame: String) -> Result<(), ScriptError> {
+    fn deliver(&mut self, frame: Outgoing) -> Result<(), ScriptError> {
         let sent = self
             .to_worker
             .as_ref()
-            .is_some_and(|to| to.send(frame.into_bytes()).is_ok());
+            .is_some_and(|to| to.send(frame).is_ok());
         if sent {
             Ok(())
         } else {

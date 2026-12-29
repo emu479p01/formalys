@@ -914,7 +914,7 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       // System Settings is gated per section; Sign-in policy requires Master Admin.
       if (!isAccountRoute && !canAccessSettingsSection(state.user, state.meta, route.params?.section)) {
         areaHost.appendChild(forbiddenView());
-      } else if ((route.params?.section === 'sign-in' || route.params?.section === 'mail' || route.params?.section === 'data' || route.params?.section === 'ai' || route.params?.section === 'ai-data' || route.params?.section === 'view-tokens') && !state.user?.isMasterAdmin) {
+      } else if ((route.params?.section === 'sign-in' || route.params?.section === 'mail' || route.params?.section === 'data' || route.params?.section === 'ai' || route.params?.section === 'ai-data' || route.params?.section === 'view-tokens' || route.params?.section === 'function-tokens') && !state.user?.isMasterAdmin) {
         areaHost.appendChild(forbiddenView());
       } else {
         activeCleanup = mountSettingsView(areaHost, areaContext) || null;

@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Formalys API",
-    "description": "Requests for Formalys 1.9. Select an environment, fill in its values and run '1. Connection' first.\n\nCloudflare Access: fill in cfClientId and cfClientSecret from a Cloudflare service token that a Service Auth policy of this application allows. Leave both empty without Access.",
+    "description": "Requests for Formalys 1.10. Select an environment, fill in its values and run '1. Connection' first.\n\nCloudflare Access: fill in cfClientId and cfClientSecret from a Cloudflare service token that a Service Auth policy of this application allows. Leave both empty without Access.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -700,6 +700,140 @@
                 "schemas",
                 "change-set"
               ]
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Functions (function token)",
+      "description": "Runs functions that can change records. Create the token in Settings > Function Tokens and choose the functions for it. 401 = token wrong, expired or revoked. 404 = the function does not exist or the token may not run it. 422 = a value was refused. 429 = too many calls.",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          {
+            "key": "token",
+            "value": "{{functionToken}}",
+            "type": "string"
+          }
+        ]
+      },
+      "item": [
+        {
+          "name": "Functions of this token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Names and labels of the functions the token can run now.",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/functions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "functions"
+              ]
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "What a function takes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Parameters, record table and query of the function.",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/functions/{{functionName}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "functions",
+                "{{functionName}}"
+              ]
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Run a function",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "This runs the function and can change records. Set the body to what 'What a function takes' names. Do not send it again without checking: a repeated call runs again.",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/functions/{{functionName}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "functions",
+                "{{functionName}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recordId\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           },
           "response": [],

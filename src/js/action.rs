@@ -1,4 +1,4 @@
-use super::{host_api::DataHost, worker};
+use super::{function_token, host_api::DataHost, params, worker};
 use crate::{
     access::{ActorVia, Environment, PolicyGrants, app_grant, eval, record_audit},
     auth::{Caller, SessionBinding, store},
@@ -21,9 +21,48 @@ use std::{
     time::Duration,
 };
 
+/// What the caller signed in with. It is looked at again wherever the call uses a right.
+pub(crate) enum Credential {
+    Session(SessionBinding),
+    /// A token that names this function and runs as the caller.
+    FunctionToken(i64),
+}
+
+impl Credential {
+    fn active(&self, db: &Connection, account_id: i64, function: &str) -> bool {
+        match self {
+            Self::Session(session) => session.active(db, account_id),
+            Self::FunctionToken(id) => {
+                function_token::covers(db, *id, account_id, function).unwrap_or(false)
+            }
+        }
+    }
+}
+
+/// Whether the account may run the function now.
+pub(crate) fn may_run(
+    db: &Connection,
+    registry: &Registry,
+    account_id: i64,
+    name: &str,
+) -> rusqlite::Result<bool> {
+    if store::is_owner(db, account_id)? {
+        return Ok(true);
+    }
+    let app = registry
+        .function(name)
+        .and_then(|entry| entry.app.as_deref())
+        .unwrap_or_default();
+    if app.is_empty() || !app_grant(db, account_id, app, false).open {
+        return Ok(false);
+    }
+    let roles = eval::roles_of(db, account_id)?;
+    Ok(eval::effective(registry, &roles).functions.contains(name))
+}
+
 pub(crate) struct Action {
     pub caller: Caller,
-    pub session: SessionBinding,
+    pub credential: Credential,
     pub name: String,
     pub args: Value,
     pub state_dir: PathBuf,
@@ -52,6 +91,15 @@ impl Action {
     pub(crate) fn prepare(mut self, db: &Connection) -> ApiResult<Prepared> {
         let registry = live_registry(&self.state_dir, db).map_err(|_| ApiError::internal())?;
         let owner = self.authorize(db, &registry)?;
+        let subject = params::Subject {
+            account_id: self.caller.account_id,
+            email: &self.caller.email,
+            owner,
+            environment: self.environment,
+            state_dir: &self.state_dir,
+        };
+        let args = std::mem::take(&mut self.args);
+        self.args = params::check_arguments(db, &registry, &subject, &self.name, args)?;
         let function = registry.function(&self.name);
         let asynchronous = function.and_then(|f| f.execution_mode.as_deref()) == Some("async");
         let verified = Authorized {
@@ -88,24 +136,33 @@ impl Action {
         self.invoke(&verified, &mut host).map(Prepared::Completed)
     }
 
+    /// The contract of the function, under the same rights as running it.
+    pub(crate) fn describe(self, db: &Connection) -> ApiResult<Value> {
+        let registry = live_registry(&self.state_dir, db).map_err(|_| ApiError::internal())?;
+        self.authorize(db, &registry)?;
+        // A person reads it in their language; a program gets the stored texts.
+        let locale: Option<String> = match self.credential {
+            Credential::Session(_) => Some(db.query_row(
+                "SELECT locale FROM FW_Account WHERE id = ?1",
+                [self.caller.account_id],
+                |row| row.get(0),
+            )?),
+            Credential::FunctionToken(_) => None,
+        };
+        params::contract(&registry, &self.name, locale.as_deref())
+    }
+
     fn authorize(&self, db: &Connection, registry: &Registry) -> ApiResult<bool> {
         let id = self.caller.account_id;
-        let active = self.session.active(db, id);
+        let active = self.credential.active(db, id, &self.name);
         let owner = active && store::is_owner(db, id)?;
-        let app = registry
-            .function(&self.name)
-            .and_then(|entry| entry.app.as_deref())
-            .unwrap_or_default();
-        let member_allowed =
-            if active && !owner && !app.is_empty() && app_grant(db, id, app, false).open {
-                let roles = eval::roles_of(db, id)?;
-                eval::effective(registry, &roles)
-                    .functions
-                    .contains(&self.name)
-            } else {
-                false
-            };
-        if !owner && !member_allowed {
+        // A function that takes images is never open to a token.
+        let images = matches!(self.credential, Credential::FunctionToken(_))
+            && registry
+                .function(&self.name)
+                .is_some_and(|function| function.image_input.is_some());
+        let allowed = !images && (owner || active && may_run(db, registry, id, &self.name)?);
+        if !allowed {
             record_audit(
                 db,
                 Some(id),
@@ -138,7 +195,10 @@ impl Action {
             action_error(error, verified.owner, budget)
         })?;
         let db = host.connection.borrow()?;
-        if !self.session.active(&db, self.caller.account_id) || revision(&db)? != verified.revision
+        if !self
+            .credential
+            .active(&db, self.caller.account_id, &self.name)
+            || revision(&db)? != verified.revision
         {
             return Err(ApiError::not_found());
         }

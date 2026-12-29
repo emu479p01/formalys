@@ -402,7 +402,7 @@ async fn packages_larger_than_one_megabyte_are_accepted_and_over_twenty_are_reje
     assert!(packed.len() > 1024 * 1024);
     let (status, preview) = preview_bytes(&h, owner(), packed.into_bytes()).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
-    let huge = vec![b'x'; 20 * 1024 * 1024 + 1];
+    let huge = vec![b'x'; 50 * 1024 * 1024 + 1];
     let (status, raw, _) = send_raw(
         &h.app,
         "POST",
@@ -414,7 +414,7 @@ async fn packages_larger_than_one_megabyte_are_accepted_and_over_twenty_are_reje
     .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     let body: Value = serde_json::from_slice(&raw).unwrap();
-    assert_eq!(body["error"], "Package is too large (maximum 20 MB)");
+    assert_eq!(body["error"], "Package is too large (maximum 50 MB)");
 }
 
 #[tokio::test]

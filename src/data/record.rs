@@ -264,7 +264,7 @@ impl<'a> Engine<'a> {
         self.assert_row_scope(meta, &record)?;
         self.insert(meta, &mut record)?;
         self.save_lines(meta, &record, body)?;
-        let public = self.public(meta, record)?;
+        let public = self.saved(meta, record)?;
         self.finish_audit(&meta.name, DataOp::Create)?;
         Ok(public)
     }
@@ -304,7 +304,12 @@ impl<'a> Engine<'a> {
             .get("sys_version")
             .and_then(Value::as_i64)
             .unwrap_or(1);
-        if expected != current {
+        // A script's record may be older than what its own call wrote since, for
+        // example in an event handler. Its fields then go on top of the row.
+        if expected != current
+            && !(writer == Writer::Script
+                && self.script_hooks.wrote_since(table, expected, &record))
+        {
             return Err(DataError::Conflict(
                 "Record was changed by someone else".into(),
             ));
@@ -315,7 +320,17 @@ impl<'a> Engine<'a> {
         self.assert_row_scope(meta, &record)?;
         self.write_update(meta, &mut record, &original)?;
         self.save_lines(meta, &record, body)?;
-        self.public(meta, record)
+        self.saved(meta, record)
+    }
+
+    /// The answer to a save: the row as stored after its events and lines.
+    fn saved(&self, table: &TableMeta, record: Record) -> Result<Record, DataError> {
+        let id = record.get("id").and_then(Value::as_i64).unwrap_or(0);
+        let record = match self.load_plain(table, id)? {
+            Some(stored) if self.assert_row_scope(table, &stored).is_ok() => stored,
+            _ => record,
+        };
+        self.public(table, record)
     }
 
     pub fn delete(&self, table: &str, id: i64) -> Result<(), DataError> {
@@ -720,6 +735,9 @@ impl<'a> Engine<'a> {
             ));
         }
         let saved = record.clone();
+        if let Some(stored) = self.load_plain(table, id)? {
+            self.script_hooks.note_write(&table.name, original, &stored);
+        }
         self.emit(table, DataEvent::OnUpdated, record)?;
         self.history(table, &saved, "update")?;
         Ok(())
@@ -1313,7 +1331,7 @@ fn read_column(
     }
 }
 
-fn coerce(field: &FieldMeta, value: &Value) -> Result<Value, DataError> {
+pub(crate) fn coerce(field: &FieldMeta, value: &Value) -> Result<Value, DataError> {
     if value.is_null() {
         return Ok(Value::Null);
     }
@@ -1450,7 +1468,7 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
     (y, m, d)
 }
 
-fn valid_date(text: &str) -> bool {
+pub(crate) fn valid_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     if !(text.is_ascii()
         && bytes.len() == 10

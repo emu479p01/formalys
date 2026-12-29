@@ -204,6 +204,18 @@ const ROWS: &[(&str, &str, &str)] = &[
         "INSERT INTO FW_FunctionSecretField(function_name, table_name, field_name, granted_by) VALUES('f','t','s',2)",
     ),
     (
+        "FW_FunctionToken",
+        "account_id",
+        "INSERT INTO FW_FunctionToken(id, name, tokenHash, account_id, run_as, createdBy) VALUES(1,'made',randomblob(32),2,1,'two@example.test');
+         INSERT INTO FW_FunctionTokenScope(tokenId, functionName) VALUES(1,'f')",
+    ),
+    (
+        "FW_FunctionToken",
+        "run_as",
+        "INSERT INTO FW_FunctionToken(id, name, tokenHash, account_id, run_as, createdBy) VALUES(2,'runs',randomblob(32),1,2,'one@example.test');
+         INSERT INTO FW_FunctionTokenScope(tokenId, functionName) VALUES(2,'f')",
+    ),
+    (
         "FW_NavigationItem",
         "account_id",
         "INSERT INTO FW_NavigationItem(account_id, menu_name, item_id) VALUES(2,'m','i')",
@@ -296,6 +308,7 @@ async fn deleting_an_account_clears_every_table_that_refers_to_it() {
         let sql = format!("SELECT count(*) FROM {table} WHERE {column}=2");
         assert_eq!(h.count(&sql), 0, "{table}.{column}");
     }
+    assert_eq!(h.count("SELECT count(*) FROM FW_FunctionTokenScope"), 0);
     assert_eq!(h.count("SELECT count(*) FROM FW_AiProposal"), 1);
     assert_eq!(
         h.count("SELECT count(*) FROM FW_AuthAudit WHERE account_id=2"),

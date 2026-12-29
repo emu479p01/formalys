@@ -3,6 +3,7 @@ use super::changeset::ChangeSetPreview;
 use super::registry::{ApplyHook, HookRefusal, Registry};
 use super::types::{is_executable_kind, *};
 use super::validate::build_registry;
+use crate::js::check::ScriptChecks;
 use crate::js::worker::PublicationError;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
@@ -108,13 +109,15 @@ impl MetaStore {
                 error: error.to_string(),
             }]
         })?;
-        let registry = if artifacts.is_empty() {
+        let mut registry = if artifacts.is_empty() {
             Registry::empty()
         } else {
             build_registry(&artifacts)?
         };
+        registry.keep_scripts_of(&self.snapshot());
         let snapshot = Arc::new(registry);
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = snapshot.clone();
+        crate::js::worker::warm(&snapshot);
         self.loaded.store(true, Ordering::SeqCst);
         Ok(snapshot)
     }
@@ -242,9 +245,16 @@ impl MetaStore {
         preview: &ChangeSetPreview,
         allowed: &dyn Fn(&Connection, &[Value]) -> bool,
     ) -> Result<String, ApplyError> {
-        self.apply_checked_with(db, account_id, source, change_set, preview, allowed, |_| {
-            Ok(())
-        })
+        self.apply_checked_with(
+            db,
+            account_id,
+            source,
+            change_set,
+            preview,
+            allowed,
+            None,
+            |_| Ok(()),
+        )
     }
 
     /// Finish a coordinated write in the metadata transaction.
@@ -257,6 +267,7 @@ impl MetaStore {
         change_set: &Value,
         preview: &ChangeSetPreview,
         allowed: &dyn Fn(&Connection, &[Value]) -> bool,
+        checks: Option<&mut ScriptChecks>,
         finish: impl FnOnce(&Connection) -> rusqlite::Result<()>,
     ) -> Result<String, ApplyError> {
         self.ensure_loaded(db).map_err(ApplyError::Registry)?;
@@ -279,7 +290,20 @@ impl MetaStore {
                 Arc::new(build_registry(&stored).map_err(ApplyError::Registry)?)
             };
         }
-        crate::js::worker::validate_publication(&after).map_err(|error| match error {
+        // A request that checks outside the lock has its outcome ready, or stops
+        // here with nothing written and comes back.
+        let checked = match checks {
+            Some(checks) => {
+                if !checks.same_workspace(&preview.workspace_revision) {
+                    return Err(ApplyError::StaleRevision);
+                }
+                checks
+                    .publication(&preview.candidate_artifacts)
+                    .ok_or(ApplyError::ScriptPending)?
+            }
+            None => crate::js::worker::validate_publication(&after),
+        };
+        checked.map_err(|error| match error {
             PublicationError::Refused(errors) => ApplyError::Script(
                 errors
                     .into_iter()
@@ -290,6 +314,7 @@ impl MetaStore {
             PublicationError::Unavailable => ApplyError::ScriptUnavailable,
         })?;
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
+        crate::js::function_token::drop_missing(&tx, &after).map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
             let hooks = self.hooks.lock().unwrap_or_else(|err| err.into_inner());
@@ -349,7 +374,9 @@ impl MetaStore {
             .map_err(ApplyError::Database)?;
         crate::ai::data::store::prune(&tx, &after).map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
-        *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
+        let after = Arc::new(after);
+        *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = after.clone();
+        crate::js::worker::warm(&after);
         self.loaded.store(true, Ordering::SeqCst);
         Ok(preview.next_revision.clone())
     }
@@ -370,6 +397,8 @@ pub enum ApplyError {
     Script(String),
     /// The script code could not be checked, so nothing was published.
     ScriptUnavailable,
+    /// The check has not run yet. Run it without the database lock and try again.
+    ScriptPending,
     StaleRevision,
     /// The writer no longer has the right to make this change.
     Refused,

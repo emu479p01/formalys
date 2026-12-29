@@ -311,6 +311,7 @@ fn remove_now(
                 }
             }
         },
+        None,
         |tx| {
             let Some(plan) = planned.borrow_mut().take() else {
                 return Err(rusqlite::Error::ExecuteReturnedResults);

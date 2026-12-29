@@ -19,6 +19,7 @@ mod backups;
 pub(crate) mod data;
 mod designer;
 mod exchange;
+mod functions;
 mod integrations;
 mod output;
 mod packages;
@@ -45,6 +46,7 @@ pub fn all(state: AppState) -> Router<AppState> {
         .merge(data::router())
         .merge(designer::router())
         .merge(exchange::router())
+        .merge(functions::router())
         .merge(integrations::router())
         .merge(output::router())
         .merge(packages::router())

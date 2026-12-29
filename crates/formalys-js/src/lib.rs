@@ -7,10 +7,11 @@ mod client;
 mod program;
 mod protocol;
 pub mod sandbox;
+mod source_check;
 mod web_url;
 mod worker;
 
-pub use client::{Dispatch, Host, Invocation, LoadError, Worker, WorkerCommand};
-pub use program::{Function, Mode, Program, Script, compare_names};
+pub use client::{Dispatch, Host, Invocation, LOAD_BYTES, LoadError, Worker, WorkerCommand};
+pub use program::{Function, Mode, Prepared, Program, Script, compare_names};
 pub use protocol::{Limits, ScriptError};
 pub use worker::worker_main;
