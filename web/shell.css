@@ -2422,6 +2422,17 @@ input[type="radio"] {
     min-height: 40px;
   }
 
+  /* A side that hides tabs fades out. A mask takes no clicks. */
+  .settings-tabs:is([data-more-left], [data-more-right]) {
+    mask-image: linear-gradient(to right, transparent, #000 var(--fade-left, 0px), #000 calc(100% - var(--fade-right, 0px)), transparent);
+  }
+
+  .settings-tabs[data-more-left] { --fade-left: 32px; }
+  .settings-tabs[data-more-right] { --fade-right: 32px; }
+
+  /* The scrolling row would clip a ring drawn outside its tab. */
+  [data-testid="settings-tabs"] .settings-tab:focus-visible { outline-offset: -2px; }
+
   .invite-form .input { flex: 1 1 100%; }
 
   .data-table .row-actions .btn-split { margin-left: 0; }
