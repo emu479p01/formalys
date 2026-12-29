@@ -144,7 +144,7 @@ pub fn pack(payload: Value) -> Result<String, &'static str> {
 /// Parse a checksummed package and apply Emu's selected-model rules.
 pub fn parse_package(input: &[u8]) -> Result<Value, String> {
     let mut payload = unpack(input).map_err(|error| match error {
-        "metadata package too large" => "Package is too large (maximum 20 MB)".to_string(),
+        "metadata package too large" => "Package is too large (maximum 50 MB)".to_string(),
         "invalid JSON" => "Package is not valid JSON".to_string(),
         "missing checksum" => "Package checksum is missing".to_string(),
         "metadata checksum mismatch" => "Package checksum does not match its contents".to_string(),

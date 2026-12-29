@@ -232,8 +232,14 @@ fn write(
         return Ok(json!({"values": {}}));
     }
 
+    // Only what the script set since it loaded or saved the record.
+    let changed = params.get("changed").and_then(Value::as_array);
     let original = engine.get(table, id)?;
-    values.retain(|key, value| key == "sys_version" || original.get(key) != Some(value));
+    values.retain(|key, value| {
+        key == "sys_version"
+            || (changed.is_none_or(|list| list.iter().any(|name| name.as_str() == Some(key)))
+                && original.get(key) != Some(value))
+    });
     engine
         .script_update(table, id, &Value::Object(values))
         .map(|record| json!({"values": without_encrypted(metadata, record)}))

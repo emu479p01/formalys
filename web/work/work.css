@@ -1539,3 +1539,12 @@
     display: none;
   }
 }
+
+/* The query of a function: one row for each filter. */
+.fn-query { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
+.fn-query-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 8px; align-items: start; }
+@media (max-width: 560px) {
+  .fn-query-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .fn-query-row > :nth-child(-n + 3) { grid-column: 1; }
+  .fn-query-row > button { grid-column: 2; grid-row: 1; }
+}

@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 pub(crate) const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
+#[derive(Clone)]
 pub(crate) struct Request {
     pub id: Option<Value>,
     pub method: String,

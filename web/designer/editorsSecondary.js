@@ -14,6 +14,7 @@
  */
 
 import { el, clearNode, renderBanner } from '../core/dom.js';
+import { renderFunctionDefinition } from './functionEditor.js';
 import { t } from '../core/i18n.js';
 import { ApiError } from '../core/api.js';
 import {
@@ -1105,6 +1106,7 @@ export function renderCodeEditor({ draft: rawDraft, store, chain, kind, readOnly
     };
     redrawImg();
     root.appendChild(imgHost);
+    root.appendChild(renderFunctionDefinition({ draft: rawDraft, catalog: store.catalog, readOnly, onChange }));
   }
 
   const codeArea = el('textarea', {

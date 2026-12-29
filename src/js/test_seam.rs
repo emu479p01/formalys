@@ -31,6 +31,31 @@ pub fn allow(address: SocketAddr) {
     seam().allowed.push(address);
 }
 
+type Hook = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+static CHECKS: Mutex<Vec<(std::path::PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+/// Runs `hook` each time a script check of this instance is about to run, while
+/// the database lock is free.
+pub fn on_check(state_dir: &std::path::Path, hook: impl Fn() + Send + Sync + 'static) {
+    let mut hooks = CHECKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    hooks.push((state_dir.to_path_buf(), std::sync::Arc::new(hook)));
+}
+
+pub(crate) fn during_check(state_dir: &std::path::Path) {
+    let hook = CHECKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|(dir, _)| dir == state_dir)
+        .map(|(_, hook)| hook.clone());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 pub(crate) fn lookup(name: &str) -> Option<Vec<SocketAddr>> {
     let mut seam = seam();
     let entry = seam.hosts.iter_mut().find(|(host, _)| host == name)?;

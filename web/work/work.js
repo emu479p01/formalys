@@ -97,8 +97,8 @@ registerArea('work', {
       container.appendChild(
         renderActionPage({
           functionName: route.params.name,
-          functions: state.meta?.functions || [],
-          notify,
+          tables: state.meta?.tables || [],
+          enums: state.meta?.enums || [],
         }),
       );
       return;
@@ -110,6 +110,7 @@ registerArea('work', {
           reports: state.meta?.reports || [],
           tables: state.meta?.tables || [],
           enums: state.meta?.enums || [],
+          query: route.query,
         }),
       );
       return;

@@ -16,6 +16,7 @@ struct ExecutableState {
     model: Option<String>,
     privileges: Option<Vec<String>>,
     image_input: Option<Value>,
+    inputs: Option<Value>,
     code: String,
     execution_mode: Option<String>,
     target: Option<String>,
@@ -106,6 +107,22 @@ fn executable_states(artifacts: &[Value]) -> HashMap<String, ExecutableState> {
         } else {
             None
         };
+        // What the server checks before the code runs belongs to the code;
+        // the texts a person reads do not.
+        let inputs = (kind == "function").then(|| {
+            let mut parameters = artifact.get("parameters").cloned().unwrap_or_default();
+            for parameter in parameters.as_array_mut().into_iter().flatten() {
+                if let Some(parameter) = parameter.as_object_mut() {
+                    parameter.remove("label");
+                    parameter.remove("help");
+                }
+            }
+            serde_json::json!([
+                parameters,
+                artifact.get("recordTable"),
+                artifact.get("query")
+            ])
+        });
         states.insert(
             executable_key(artifact),
             ExecutableState {
@@ -121,6 +138,7 @@ fn executable_states(artifacts: &[Value]) -> HashMap<String, ExecutableState> {
                     .map(str::to_string),
                 privileges,
                 image_input,
+                inputs,
                 code: artifact
                     .get("code")
                     .and_then(Value::as_str)

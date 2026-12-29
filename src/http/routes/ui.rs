@@ -85,6 +85,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/assets/fonts/SOURCES.txt"),
     },
     Asset {
+        path: "settings/functionTokens.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/settings/functionTokens.js"),
+    },
+    Asset {
         path: "settings/viewTokens.js",
         content_type: JS,
         body: include_bytes!("../../../web/settings/viewTokens.js"),
@@ -280,6 +285,11 @@ const ASSETS: &[Asset] = &[
         body: include_bytes!("../../../web/designer/changeFlow.js"),
     },
     Asset {
+        path: "designer/functionEditor.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/designer/functionEditor.js"),
+    },
+    Asset {
         path: "designer/schemaEditor.js",
         content_type: JS,
         body: include_bytes!("../../../web/designer/schemaEditor.js"),
@@ -363,6 +373,11 @@ const ASSETS: &[Asset] = &[
         path: "work/formRenderer.js",
         content_type: JS,
         body: include_bytes!("../../../web/work/formRenderer.js"),
+    },
+    Asset {
+        path: "work/functionInputs.js",
+        content_type: JS,
+        body: include_bytes!("../../../web/work/functionInputs.js"),
     },
     Asset {
         path: "work/lineGrid.js",

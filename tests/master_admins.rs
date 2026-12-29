@@ -590,3 +590,46 @@ async fn recovery_takes_the_former_primary_owner_off_the_list() {
     .unwrap();
     assert_eq!(w.count("SELECT sum(account_id) FROM FW_InstanceAdmin"), 3);
 }
+
+#[tokio::test]
+async fn function_tokens_follow_the_maker_and_the_run_as_account() {
+    let w = world("admins-function-tokens").await;
+    w.join("second").await;
+    w.join("member").await; // account 3
+    let second = w.promote(2, "second").await;
+    // Made by the primary owner, run as member; and two made by the added one.
+    w.sql(
+        "INSERT INTO FW_FunctionToken(id, name, tokenHash, account_id, run_as, createdBy)
+           VALUES(1,'primary',randomblob(32),1,3,'owner@example.test'),
+                 (2,'own',randomblob(32),2,2,'second@example.test'),
+                 (3,'for member',randomblob(32),2,3,'second@example.test');",
+    );
+    let list = w
+        .send("GET", "/api/system/function-tokens", json!({}), &second)
+        .await
+        .json();
+    let may: Vec<_> = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["id"].as_i64().unwrap(), t["canRevoke"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(may, [(3, true), (2, true), (1, false)]);
+    w.expect(
+        403,
+        "POST",
+        "/api/system/function-tokens/1/revoke",
+        json!({}),
+        &second,
+    )
+    .await;
+    w.expect(200, "DELETE", &path(2), json!({}), &w.owner).await;
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_FunctionToken WHERE revokedAt IS NULL AND account_id=2"),
+        0
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_FunctionToken WHERE revokedAt IS NULL"),
+        1
+    );
+}

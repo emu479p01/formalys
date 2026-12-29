@@ -24,3 +24,23 @@ CREATE TABLE IF NOT EXISTS FW_SsoLinkAllowBy (
     account_id INTEGER PRIMARY KEY REFERENCES FW_SsoLinkAllow(account_id) ON DELETE CASCADE,
     created_by INTEGER NOT NULL
 ) STRICT;
+
+-- A service token runs the functions it names as the account in run_as. account_id made it.
+-- Only the SHA-256 of the secret is stored.
+CREATE TABLE IF NOT EXISTS FW_FunctionToken (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    tokenHash BLOB NOT NULL UNIQUE CHECK(length(tokenHash) = 32),
+    account_id INTEGER NOT NULL REFERENCES FW_Account(id) ON DELETE CASCADE,
+    run_as INTEGER NOT NULL REFERENCES FW_Account(id) ON DELETE CASCADE,
+    createdBy TEXT NOT NULL,
+    createdAt INTEGER NOT NULL DEFAULT(unixepoch()),
+    expiresAt INTEGER,
+    lastUsedAt INTEGER,
+    revokedAt INTEGER
+) STRICT;
+CREATE TABLE IF NOT EXISTS FW_FunctionTokenScope (
+    tokenId INTEGER NOT NULL REFERENCES FW_FunctionToken(id) ON DELETE CASCADE,
+    functionName TEXT NOT NULL,
+    PRIMARY KEY(tokenId, functionName)
+) STRICT;

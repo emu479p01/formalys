@@ -13,6 +13,7 @@ use super::{
     runs::{self, End, Live},
     store,
 };
+use crate::js::check::{ScriptChecks, checked};
 use crate::{
     access::{self, ActorVia},
     ai::{
@@ -994,16 +995,22 @@ pub(crate) async fn run_tool(
     let shared = live.clone();
     let arguments = call.arguments.clone();
     let owned_name = name.to_string();
-    let step = state
-        .db(move |db| {
-            let step = execute(&context, db, &shared, &owned_name, arguments);
-            if let Ok(Step::Ended(end)) = &step {
-                shared.request_end(*end);
-            }
-            step
-        })
-        .await
-        .unwrap_or_else(Step::Refused);
+    let step = checked(state, move |db, checks| {
+        let step = execute(
+            &context,
+            db,
+            &shared,
+            &owned_name,
+            arguments.clone(),
+            checks,
+        );
+        if let Ok(Step::Ended(end)) = &step {
+            shared.request_end(*end);
+        }
+        step
+    })
+    .await
+    .unwrap_or_else(Step::Refused);
     let (ok, payload, proposal_id, record_proposal_id, code, diagnostics) = match step {
         // Already cancelled: a CLI's group is killed and its listener closed.
         Step::Ended(end) => return Err(end),
@@ -1085,6 +1092,7 @@ fn execute(
     live: &Live,
     name: &str,
     arguments: Value,
+    checks: &mut ScriptChecks,
 ) -> ApiResult<Step> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // The run's listener is closed: this call came after the run ended, so it does not run.
@@ -1126,7 +1134,7 @@ fn execute(
             "Unknown tool",
         )));
     };
-    let result = tools::call_tool(state, &tx, &bearer, tool, arguments);
+    let result = tools::call_tool(state, &tx, &bearer, tool, arguments, checks);
     let outcome = match &result {
         Ok(_) => "success",
         Err(error) if error.status.is_server_error() => return Err(error.clone()),

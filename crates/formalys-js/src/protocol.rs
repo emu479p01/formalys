@@ -13,6 +13,10 @@ pub struct Limits {
     pub stack_bytes: usize,
     /// CPU time of the worker for one request, excluding time spent in the parent.
     pub cpu_ms: u64,
+    /// CPU time to load the program, before the first request.
+    pub load_cpu_ms: u64,
+    /// Elapsed time to load the program, enforced by the parent.
+    pub load_wall_ms: u64,
     /// Total elapsed time for one request, enforced by the parent.
     pub wall_ms: u64,
     /// Largest single frame in either direction.
@@ -34,6 +38,8 @@ impl Default for Limits {
             memory_bytes: 64 << 20,
             stack_bytes: 4 << 20,
             cpu_ms: 2_000,
+            load_cpu_ms: 2_000,
+            load_wall_ms: 30_000,
             wall_ms: 30_000,
             frame_bytes: 8 << 20,
             host_calls: 10_000,

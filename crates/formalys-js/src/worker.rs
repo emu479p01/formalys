@@ -10,21 +10,12 @@ use std::rc::Rc;
 
 use rquickjs::context::EvalOptions;
 use rquickjs::{CatchResultExt, Context, Exception, Function, Object, Runtime};
-use serde::Deserialize;
-use serde_json::value::RawValue;
 
 use crate::client::LOAD_BYTES;
 use crate::protocol::{read_frame, write_frame};
-use crate::{Limits, sandbox, web_url};
+use crate::{Limits, sandbox, source_check, web_url};
 
 const PRELUDE: &str = include_str!("prelude.js");
-
-#[derive(Deserialize)]
-struct Load<'a> {
-    limits: Limits,
-    #[serde(borrow)]
-    program: &'a RawValue,
-}
 
 fn thread_cpu_ms() -> u64 {
     let mut time = libc::timespec {
@@ -52,20 +43,27 @@ pub fn worker_main() -> ExitCode {
     let Ok(first) = read_frame(&mut *pipe(0), LOAD_BYTES) else {
         return ExitCode::FAILURE;
     };
-    let load: Load = match serde_json::from_slice(&first) {
-        Ok(load) => load,
+    let limits: Limits = match serde_json::from_slice(&first) {
+        Ok(limits) => limits,
         Err(e) => return fatal("ProtocolError", &e.to_string()),
     };
-    if let Err(e) = sandbox::enter(&load.limits) {
+    // The program is a frame of its own, so that it is not scanned for its end.
+    let Some(program) = read_frame(&mut *pipe(0), LOAD_BYTES)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    else {
+        return ExitCode::FAILURE;
+    };
+    if let Err(e) = sandbox::enter(&limits) {
         return fatal("SandboxError", &e);
     }
-    match run(load.limits, load.program.get()) {
+    match run(limits, program) {
         Ok(()) => ExitCode::SUCCESS,
         Err((name, message)) => fatal(name, &message),
     }
 }
 
-fn run(limits: Limits, program: &str) -> Result<(), (&'static str, String)> {
+fn run(limits: Limits, program: String) -> Result<(), (&'static str, String)> {
     let engine = |e: rquickjs::Error| ("EngineError", e.to_string());
     let runtime = Runtime::new().map_err(engine)?;
     runtime.set_memory_limit(limits.memory_bytes);
@@ -101,8 +99,10 @@ fn run(limits: Limits, program: &str) -> Result<(), (&'static str, String)> {
                 write_frame(&mut *pipe(1), frame.as_bytes()).map_err(|_| std::process::exit(1))
             },
         );
+        // The parent is trusted, and the code of one function may pass the
+        // limit of a request's frames.
         let recv = Function::new(ctx.clone(), move || -> String {
-            read_frame(&mut *pipe(0), limit)
+            read_frame(&mut *pipe(0), LOAD_BYTES)
                 .ok()
                 .and_then(|bytes| String::from_utf8(bytes).ok())
                 .unwrap_or_else(|| std::process::exit(1))
@@ -111,6 +111,8 @@ fn run(limits: Limits, program: &str) -> Result<(), (&'static str, String)> {
             web_url::parts(&input, base.as_deref())
         });
         let query = Function::new(ctx.clone(), |input: String| web_url::query(&input));
+        let check = Function::new(ctx.clone(), |code: String| source_check::check(&code));
+        io.set("check", check.map_err(engine)?).map_err(engine)?;
         io.set("url", url.map_err(engine)?).map_err(engine)?;
         io.set("query", query.map_err(engine)?).map_err(engine)?;
         io.set("send", send.map_err(engine)?).map_err(engine)?;
@@ -122,7 +124,7 @@ fn run(limits: Limits, program: &str) -> Result<(), (&'static str, String)> {
             .eval_with_options(PRELUDE, options)
             .catch(&ctx)
             .map_err(|e| ("EngineError", e.to_string()))?;
-        deadline.set(thread_cpu_ms() + limits.cpu_ms);
+        deadline.set(thread_cpu_ms() + limits.load_cpu_ms);
         let entry: Object = prelude
             .call((io, program))
             .catch(&ctx)
