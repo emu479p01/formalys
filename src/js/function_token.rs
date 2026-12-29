@@ -397,3 +397,19 @@ pub(crate) fn revoke(db: &mut Connection, caller: &Caller, id: &str) -> ApiResul
     tx.commit()?;
     Ok(json!({ "ok": true }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Limiter;
+
+    #[test]
+    fn one_call_runs_per_token_and_two_in_all() {
+        let calls = Limiter::default();
+        let first = calls.start(1).unwrap();
+        assert_eq!(calls.start(1).err(), Some(1));
+        let _second = calls.start(2).unwrap();
+        assert_eq!(calls.start(3).err(), Some(1));
+        drop(first);
+        assert!(calls.start(3).is_ok());
+    }
+}
