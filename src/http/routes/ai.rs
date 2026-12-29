@@ -1,5 +1,6 @@
 //! AI credential management and metadata tools.
 use super::designer;
+use crate::js::check::{ScriptChecks, checked, pending};
 use crate::{
     access::{self, DesignChange},
     ai::{
@@ -200,43 +201,68 @@ async fn bearer_work<T: Send + 'static>(
     operation: &'static str,
     work: impl FnOnce(&Connection, &Bearer) -> ApiResult<T> + Send + 'static,
 ) -> ApiResult<T> {
+    let mut work = Some(work);
+    bearer_checked(
+        state,
+        headers,
+        source,
+        scope,
+        operation,
+        move |db, token, _| work.take().ok_or_else(ApiError::internal)?(db, token),
+    )
+    .await
+}
+
+/// [`bearer_work`] for work that may stage script code: it runs again after the
+/// check, and a pass that waits for one writes nothing.
+async fn bearer_checked<T: Send + 'static>(
+    state: &AppState,
+    headers: HeaderMap,
+    source: ClientAddress,
+    scope: Option<&'static str>,
+    operation: &'static str,
+    mut work: impl FnMut(&Connection, &Bearer, &mut ScriptChecks) -> ApiResult<T> + Send + 'static,
+) -> ApiResult<T> {
     let context = state.clone();
-    state
-        .db(move |db| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let credential = bearer::lookup(&tx, &headers)?;
-            let key = credential.as_ref().map_or_else(
-                || format!("ai:source:{}", source.0),
-                bearer::Credential::rate_key,
-            );
-            let actor = credential.as_ref().map(bearer::Credential::actor);
-            let mut counted = false;
-            let result = (|| {
-                if auth::store::source_delay_secs(&tx, &key)? > 0 {
-                    return Err(tokens::throttled());
-                }
-                let token = credential
-                    .ok_or_else(ApiError::unauthenticated)?
-                    .authorize(&tx, || state_registry(&context, &tx), scope)?;
-                if matches!(scope, Some("validate" | "propose")) {
-                    auth::store::record_source_failure(&tx, &key)?;
-                    counted = true;
-                }
-                token.mark_used(&tx)?;
-                work(&tx, &token)
-            })();
-            if !counted
-                && result
-                    .as_ref()
-                    .is_err_and(|err| err.status != StatusCode::TOO_MANY_REQUESTS)
-            {
-                auth::store::record_source_failure(&tx, &key)?;
+    checked(state, move |db, checks| {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let credential = bearer::lookup(&tx, &headers)?;
+        let key = credential.as_ref().map_or_else(
+            || format!("ai:source:{}", source.0),
+            bearer::Credential::rate_key,
+        );
+        let actor = credential.as_ref().map(bearer::Credential::actor);
+        let mut counted = false;
+        let result = (|| {
+            if auth::store::source_delay_secs(&tx, &key)? > 0 {
+                return Err(tokens::throttled());
             }
-            finish(&tx, actor, operation, &result)?;
-            tx.commit()?;
-            result
-        })
-        .await
+            let token = credential
+                .ok_or_else(ApiError::unauthenticated)?
+                .authorize(&tx, || state_registry(&context, &tx), scope)?;
+            if matches!(scope, Some("validate" | "propose")) {
+                auth::store::record_source_failure(&tx, &key)?;
+                counted = true;
+            }
+            token.mark_used(&tx)?;
+            work(&tx, &token, checks)
+        })();
+        // Dropping the transaction undoes what this pass wrote.
+        if checks.waiting() {
+            return result;
+        }
+        if !counted
+            && result
+                .as_ref()
+                .is_err_and(|err| err.status != StatusCode::TOO_MANY_REQUESTS)
+        {
+            auth::store::record_source_failure(&tx, &key)?;
+        }
+        finish(&tx, actor, operation, &result)?;
+        tx.commit()?;
+        result
+    })
+    .await
 }
 
 fn capabilities_for(token: &Bearer) -> Value {
@@ -503,6 +529,7 @@ fn stage(
     token: &Bearer,
     change_set: Value,
     persist: bool,
+    checks: &mut ScriptChecks,
 ) -> ApiResult<(StatusCode, Value)> {
     proposals::enabled(state)?;
     let caller = Caller {
@@ -526,7 +553,7 @@ fn stage(
     }
     let mut apps = scoped_operation_apps(&change_set, &stored, &token.apps)?;
     let mut preview = designer::ai_preview(state, db, &caller, &change_set, &stored, &token.apps)?;
-    designer::ai_check_scripts(&caller, &token.apps, &mut preview)?;
+    designer::ai_check_scripts(&caller, &token.apps, &mut preview, checks)?;
     if !preview.valid {
         // Only the generic answer: nothing of the token's own to report.
         if preview.registry_errors.is_empty()
@@ -600,14 +627,15 @@ async fn validate_change_set(
     body: Result<Json<Value>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let context = state.clone();
-    bearer_work(
+    let body = ai_json(body);
+    bearer_checked(
         &state,
         headers,
         source,
         Some("validate"),
         "ai.changeset.validate",
-        move |db, token| {
-            stage(&context, db, token, ai_json(body)?, false)
+        move |db, token, checks| {
+            stage(&context, db, token, body.clone()?, false, checks)
                 .map(|(status, value)| (status, Json(value)))
         },
     )
@@ -621,14 +649,15 @@ async fn propose_change_set(
     body: Result<Json<Value>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let context = state.clone();
-    bearer_work(
+    let body = ai_json(body);
+    bearer_checked(
         &state,
         headers,
         source,
         Some("propose"),
         "ai.proposal.create",
-        move |db, token| {
-            stage(&context, db, token, ai_json(body)?, true)
+        move |db, token, checks| {
+            stage(&context, db, token, body.clone()?, true, checks)
                 .map(|(status, value)| (status, Json(value)))
         },
     )
@@ -772,7 +801,7 @@ async fn delete_proposal(
     .await
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Approval {
     confirmation: Option<bool>,
@@ -819,126 +848,124 @@ fn live_proposal_preview(
 
 async fn approve_proposal(
     State(state): State<AppState>,
-    mut caller: Caller,
+    caller: Caller,
     session: Option<Extension<SessionBinding>>,
     Path(id): Path<i64>,
     Json(body): Json<Approval>,
 ) -> ApiResult<Json<Value>> {
     let context = state.clone();
-    state
-        .db(move |db| {
-            let binding = session.as_ref().map(|value| &value.0);
-            let result = (|| {
-                caller.is_owner = tokens::session_owner(db, &caller, binding)?;
-                let proposal = proposal_for(&context, db, &caller, id)?;
-                proposal.require_pending()?;
-                if proposal.preview.owner_only && !caller.is_owner {
-                    return Err(ApiError::forbidden());
-                }
-                if body.confirmation != Some(true) {
-                    return Err(ApiError::invalid(
-                        "confirmation",
-                        "Human confirmation is required",
-                    ));
-                }
-                let stored = designer::store(&context).load(db)?;
-                let revision = proposal_revision(&stored, &proposal.preview.apps);
-                if revision != proposal.preview.revision {
-                    return Err(stale_proposal());
-                }
-                let preview = live_proposal_preview(&context, db, &caller, &proposal, &stored)?;
-                let mut change_set = proposal.change_set.clone();
-                change_set["baseRevision"] = json!(revision);
-                if preview.diff.iter().any(|item| item.high_risk == Some(true))
-                    && body.confirm_high_risk != Some(true)
-                {
-                    return Err(ApiError::invalid(
-                        "high_risk",
-                        "High-risk changes require separate confirmation",
-                    ));
-                }
-                let response =
-                    json!({"ok":true, "revision": preview.next_revision, "diff":preview.diff});
-                auth::recheck::seam::run(&context.instance.state_dir, "ai_proposal", db);
-                designer::store(&context)
-                    .apply_checked_with(
-                        db,
-                        caller.account_id,
-                        "ai",
-                        &change_set,
-                        &preview,
-                        &|tx, before| {
-                            tokens::session_owner(tx, &caller, binding)
-                                .is_ok_and(|owner| owner == caller.is_owner)
-                                && proposals::get(tx, id).is_ok_and(|live| live.pending())
-                                && can_review(&context, tx, &caller, &proposal)
-                                && designer::still_allowed(
-                                    &context,
-                                    tx,
-                                    &caller,
-                                    before,
-                                    &preview.candidate_artifacts,
-                                    DesignChange::Edit,
-                                )
-                        },
-                        |tx| {
-                            proposals::review(
-                                tx,
-                                id,
-                                caller.account_id,
-                                "approved",
-                                Some(&response),
-                            )?;
-                            access::record_audit(
-                                tx,
-                                Some(caller.account_id),
-                                access::ActorVia::Ai,
-                                "",
-                                "ai.proposal.approve",
-                                "success",
-                            )
-                        },
-                    )
-                    .map_err(|error| match error {
-                        meta::ApplyError::StaleRevision => stale_proposal(),
-                        meta::ApplyError::Refused => ApiError::conflict(
-                            "proposal_changed",
-                            "Proposal or approval rights changed",
-                        ),
-                        // The loader names a script of any app.
-                        meta::ApplyError::Script(message) => ApiError::new(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "script",
-                            if caller.is_owner {
-                                message
-                            } else {
-                                "Executable metadata failed validation".into()
-                            },
-                        ),
-                        meta::ApplyError::ScriptUnavailable => ApiError::new(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "script_check_unavailable",
-                            "The scripts could not be checked right now. Try again.",
-                        ),
-                        _ => ApiError::internal(),
-                    })?;
-                Ok(Json(response))
-            })();
-            if let Err(err) = &result {
-                tokens::audit(
-                    db,
-                    Some(caller.account_id),
-                    "ai.proposal.approve",
-                    if err.status.is_server_error() {
-                        "failed"
-                    } else {
-                        "denied"
-                    },
-                )?;
+    checked(&state, move |db, checks| {
+        let mut caller = caller.clone();
+        let binding = session.as_ref().map(|value| &value.0);
+        let result = (|| {
+            caller.is_owner = tokens::session_owner(db, &caller, binding)?;
+            let proposal = proposal_for(&context, db, &caller, id)?;
+            proposal.require_pending()?;
+            if proposal.preview.owner_only && !caller.is_owner {
+                return Err(ApiError::forbidden());
             }
-            result
-        })
-        .await
+            if body.confirmation != Some(true) {
+                return Err(ApiError::invalid(
+                    "confirmation",
+                    "Human confirmation is required",
+                ));
+            }
+            let stored = designer::store(&context).load(db)?;
+            let revision = proposal_revision(&stored, &proposal.preview.apps);
+            if revision != proposal.preview.revision {
+                return Err(stale_proposal());
+            }
+            let preview = live_proposal_preview(&context, db, &caller, &proposal, &stored)?;
+            let mut change_set = proposal.change_set.clone();
+            change_set["baseRevision"] = json!(revision);
+            if preview.diff.iter().any(|item| item.high_risk == Some(true))
+                && body.confirm_high_risk != Some(true)
+            {
+                return Err(ApiError::invalid(
+                    "high_risk",
+                    "High-risk changes require separate confirmation",
+                ));
+            }
+            let response =
+                json!({"ok":true, "revision": preview.next_revision, "diff":preview.diff});
+            auth::recheck::seam::run(&context.instance.state_dir, "ai_proposal", db);
+            designer::store(&context)
+                .apply_checked_with(
+                    db,
+                    caller.account_id,
+                    "ai",
+                    &change_set,
+                    &preview,
+                    &|tx, before| {
+                        tokens::session_owner(tx, &caller, binding)
+                            .is_ok_and(|owner| owner == caller.is_owner)
+                            && proposals::get(tx, id).is_ok_and(|live| live.pending())
+                            && can_review(&context, tx, &caller, &proposal)
+                            && designer::still_allowed(
+                                &context,
+                                tx,
+                                &caller,
+                                before,
+                                &preview.candidate_artifacts,
+                                DesignChange::Edit,
+                            )
+                    },
+                    Some(&mut *checks),
+                    |tx| {
+                        proposals::review(tx, id, caller.account_id, "approved", Some(&response))?;
+                        access::record_audit(
+                            tx,
+                            Some(caller.account_id),
+                            access::ActorVia::Ai,
+                            "",
+                            "ai.proposal.approve",
+                            "success",
+                        )
+                    },
+                )
+                .map_err(|error| match error {
+                    meta::ApplyError::StaleRevision => stale_proposal(),
+                    meta::ApplyError::Refused => ApiError::conflict(
+                        "proposal_changed",
+                        "Proposal or approval rights changed",
+                    ),
+                    // The loader names a script of any app.
+                    meta::ApplyError::Script(message) => ApiError::new(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "script",
+                        if caller.is_owner {
+                            message
+                        } else {
+                            "Executable metadata failed validation".into()
+                        },
+                    ),
+                    meta::ApplyError::ScriptUnavailable => ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "script_check_unavailable",
+                        "The scripts could not be checked right now. Try again.",
+                    ),
+                    meta::ApplyError::ScriptPending => pending(),
+                    _ => ApiError::internal(),
+                })?;
+            Ok(Json(response))
+        })();
+        if let Err(err) = &result
+            && !checks.waiting()
+        {
+            tokens::audit(
+                db,
+                Some(caller.account_id),
+                "ai.proposal.approve",
+                if err.status.is_server_error() {
+                    "failed"
+                } else {
+                    "denied"
+                },
+            )?;
+        }
+        result
+    })
+    .await
 }
 
 async fn mcp_get() -> impl IntoResponse {
@@ -983,13 +1010,13 @@ async fn mcp_post(
     let scope = tool.filter(|tool| tool.costly()).map(Tool::scope);
     let error_id = call.and_then(|request| request.id.clone());
     let context = state.clone();
-    let result = bearer_work(
-        &state, headers, source, scope, "ai.mcp", move |db, token| {
+    let result = bearer_checked(
+        &state, headers, source, scope, "ai.mcp", move |db, token, checks| {
             if !supported {
-                let id = request.ok().and_then(|request| request.id).unwrap_or(Value::Null);
+                let id = request.clone().ok().and_then(|request| request.id).unwrap_or(Value::Null);
                 return Ok((StatusCode::BAD_REQUEST, Json(mcp::error(id, -32602, "Unsupported protocol version"))).into_response());
             }
-            let request = match request {
+            let request = match request.clone() {
                 Ok(request) => request,
                 Err((status, error)) => return Ok((status, Json(error)).into_response()),
             };
@@ -1025,7 +1052,7 @@ async fn mcp_post(
                         if !token.scopes.contains(tool.scope()) {
                             return Err(ApiError::forbidden());
                         }
-                        let (status, value) = call_tool(&context, db, token, tool, args)?;
+                        let (status, value) = call_tool(&context, db, token, tool, args, checks)?;
                         mcp::tool_result(id, value, !status.is_success())
                     } else {
                         return Err(ApiError::invalid("unknown_tool", "Unknown tool"));
@@ -1061,8 +1088,9 @@ pub(crate) fn call_tool(
     token: &Bearer,
     tool: Tool,
     args: Value,
+    checks: &mut ScriptChecks,
 ) -> ApiResult<(StatusCode, Value)> {
-    let (status, value) = run_tool(state, db, token, tool, args.clone())?;
+    let (status, value) = run_tool(state, db, token, tool, args.clone(), checks)?;
     Ok((status, results::fit(tool, &args, value)))
 }
 
@@ -1072,6 +1100,7 @@ fn run_tool(
     token: &Bearer,
     tool: Tool,
     mut args: Value,
+    checks: &mut ScriptChecks,
 ) -> ApiResult<(StatusCode, Value)> {
     let value = match tool {
         Tool::GetCapabilities => capabilities_for(token),
@@ -1103,7 +1132,7 @@ fn run_tool(
                 .ok_or_else(|| ApiError::invalid("arguments", "Provide a change set object"))?;
             let change_set = change_set.take();
             let persist = matches!(tool, Tool::ProposeChangeSet);
-            let (status, value) = stage(state, db, token, change_set.clone(), persist)?;
+            let (status, value) = stage(state, db, token, change_set.clone(), persist, checks)?;
             return Ok((status, explained(&change_set, value)));
         }
         Tool::GetProposalStatus => {

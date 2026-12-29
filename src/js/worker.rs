@@ -12,6 +12,9 @@ const SLOT_WAIT: Duration = Duration::from_secs(10);
 
 static ACTIONS: AtomicUsize = AtomicUsize::new(0);
 static LIFECYCLE: AtomicUsize = AtomicUsize::new(0);
+/// Publication checks run without the database lock, so they must not hold the
+/// slot that record hooks wait for while they hold it.
+static CHECKS: AtomicUsize = AtomicUsize::new(0);
 
 /// The spike saw 2.1 MiB RSS and a 3.3 ms start on four cores. Run up to
 /// three action workers and reserve one slot for record hooks or publication.
@@ -44,6 +47,10 @@ impl Slot {
         } else {
             (&LIFECYCLE, 1)
         };
+        Self::wait(counter, limit)
+    }
+
+    fn wait(counter: &'static AtomicUsize, limit: usize) -> Result<Self, ScriptError> {
         // A busy slot is normal under load: wait briefly for one, then refuse.
         let started = std::time::Instant::now();
         loop {
@@ -98,9 +105,11 @@ fn program(registry: &Registry) -> Result<Program, ScriptError> {
 /// database write lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Budget {
-    /// Record hooks and publication checks. They run inside the caller's own
-    /// write transaction, so they get the short limit.
+    /// Record hooks. They run inside the caller's own write transaction, so
+    /// they get the short limit.
     Hook,
+    /// The check of code before it is published.
+    Publication,
     /// A function that does not call outside services. The worker runs it inside
     /// one transaction from start to finish, so it holds the write lock for the
     /// whole call. A long call would block every other writer, so the limit is short.
@@ -114,7 +123,7 @@ pub(crate) enum Budget {
 impl Budget {
     pub(crate) const fn wall_ms(self) -> u64 {
         match self {
-            Self::Hook => 5_000,
+            Self::Hook | Self::Publication => 5_000,
             Self::Transaction => 10_000,
             Self::Async => 65_000,
         }
@@ -122,7 +131,7 @@ impl Budget {
 
     /// Action budgets draw from the action slots, not the lifecycle slot.
     fn is_action(self) -> bool {
-        self != Self::Hook
+        matches!(self, Self::Transaction | Self::Async)
     }
 }
 
@@ -157,7 +166,10 @@ fn start(
     {
         return Ok(None);
     }
-    let slot = Slot::acquire(budget.is_action())?;
+    let slot = match budget {
+        Budget::Publication => Slot::wait(&CHECKS, 1),
+        _ => Slot::acquire(budget.is_action()),
+    }?;
     let command = WorkerCommand {
         program: worker_program()?,
         args: vec!["--js-worker".into()],
@@ -183,7 +195,21 @@ fn start(
     )))
 }
 
+/// Whether these artifacts hold any script code.
+pub(crate) fn has_code(artifacts: &[serde_json::Value]) -> bool {
+    artifacts.iter().any(|artifact| {
+        matches!(
+            artifact.get("kind").and_then(serde_json::Value::as_str),
+            Some("script" | "scriptExtension" | "function" | "functionExtension")
+        ) && artifact
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|code| !code.is_empty())
+    })
+}
+
 /// Why script code cannot be published.
+#[derive(Clone)]
 pub(crate) enum PublicationError {
     /// The code does not load. Each message names the artifact and the line, as
     /// the script loader reports it; the name is empty if no one artifact is to blame.
@@ -194,7 +220,7 @@ pub(crate) enum PublicationError {
 
 /// Refuses a publication whose script code does not load.
 pub(crate) fn validate_publication(registry: &Registry) -> Result<(), PublicationError> {
-    match start(registry, Budget::Hook) {
+    match start(registry, Budget::Publication) {
         Ok(Some((_, errors))) if !errors.is_empty() => Err(PublicationError::Refused(errors)),
         Ok(_) => Ok(()),
         Err(error) if error.name == "Timeout" => Err(PublicationError::Refused(vec![LoadError {
@@ -234,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_busy_worker_says_nothing_about_the_code() {
-        let _taken = super::Slot::acquire(false).unwrap();
+        let _taken = super::Slot::wait(&super::CHECKS, 1).unwrap();
         let registry = crate::meta::build_registry(&[
             serde_json::json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"}]}),
             serde_json::json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Base",
@@ -253,6 +279,6 @@ mod tests {
         assert_eq!(Budget::Transaction.wall_ms(), 10_000);
         assert_eq!(Budget::Hook.wall_ms(), 5_000);
         assert!(Budget::Transaction.is_action() && Budget::Async.is_action());
-        assert!(!Budget::Hook.is_action());
+        assert!(!Budget::Hook.is_action() && !Budget::Publication.is_action());
     }
 }

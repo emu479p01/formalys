@@ -1,11 +1,12 @@
 //! Metadata package export/import and vendor licence administration.
-use super::designer::{load_registry, may_change, preview_for, refusal, store};
+use super::designer::{load_registry, may_change, preview_for, refusal, still_signed_in, store};
 use crate::access::DesignChange;
 use crate::auth::Caller;
 use crate::auth::recheck::{Need, write_tx};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::limits::METADATA_PACKAGE;
 use crate::http::state::AppState;
+use crate::js::check::checked;
 use crate::meta::license::LicenseError;
 use crate::meta::{self, AppModel, ArtifactId, PackageOrigin, metadata_revision};
 use axum::body::Bytes;
@@ -450,8 +451,9 @@ async fn import_preview(
         ));
     }
     let db_state = state.clone();
-    state
-        .db(move |db| {
+    checked(&state, move |db, checks| {
+            let mut caller = caller.clone();
+            still_signed_in(db, &mut caller, checks)?;
             if !caller.is_owner
                 && !crate::access::has_any_customize(db, caller.account_id, false)
             {
@@ -622,7 +624,7 @@ async fn import_preview(
                 checksum: checksum.clone(),
             };
             let (status, Json(mut value)) =
-                preview_for(&db_state, db, &caller, change_set, Some(origin))?;
+                preview_for(&db_state, db, &caller, change_set, Some(origin), checks)?;
             meta::license::record_package_audit(
                 db,
                 caller.account_id,
@@ -677,7 +679,7 @@ async fn import_preview(
             value["licenseStatus"] = json!(license_status);
             Ok((status, Json(value)))
         })
-        .await
+    .await
 }
 
 async fn apps_models(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {

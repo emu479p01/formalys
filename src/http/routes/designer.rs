@@ -4,7 +4,8 @@ use crate::auth::Caller;
 use crate::auth::recheck::{self, Need, seam};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
-use crate::js::worker::{PublicationError, validate_publication};
+use crate::js::check::{ScriptChecks, checked, pending};
+use crate::js::worker::PublicationError;
 use crate::meta::{
     self, ArtifactId, MetaStore, PreviewError, Registry, is_executable_kind, is_security_kind,
     metadata_revision, owner_only_diff, preview_change_set_scoped, same_identity,
@@ -247,6 +248,31 @@ fn owner_access(db: &Connection, caller: &Caller, operation: &str) {
     }
 }
 
+/// [`owner_access`] for a request that may run again.
+fn audit_once(db: &Connection, caller: &Caller, checks: &ScriptChecks, operation: &str) {
+    if checks.first_pass() {
+        owner_access(db, caller, operation);
+    }
+}
+
+/// A request that comes back after a script check reads the account again.
+pub(super) fn still_signed_in(
+    db: &Connection,
+    caller: &mut Caller,
+    checks: &ScriptChecks,
+) -> ApiResult<()> {
+    if checks.first_pass() {
+        return Ok(());
+    }
+    if !crate::access::account_enabled(db, caller.account_id) {
+        return Err(ApiError::unauthenticated());
+    }
+    if caller.is_owner && !crate::auth::store::is_owner(db, caller.account_id)? {
+        return Err(ApiError::forbidden());
+    }
+    Ok(())
+}
+
 fn audit_designer(
     db: &Connection,
     caller: &Caller,
@@ -386,6 +412,21 @@ fn designer_read(
     if caller.is_owner {
         let _ = audit_designer(db, caller, None, "metadata.read", "success");
     }
+    Ok(caller_scope(state, db, caller, registry))
+}
+
+/// [`designer_read`] for a request that may run again: the read is logged once.
+fn read_once(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    registry: &Registry,
+    checks: &ScriptChecks,
+) -> ApiResult<DesignerRead> {
+    if checks.first_pass() {
+        return designer_read(state, db, caller, registry);
+    }
+    require_designer_read(state, db, caller)?;
     Ok(caller_scope(state, db, caller, registry))
 }
 
@@ -739,7 +780,7 @@ fn assert_placement(artifact: &Value) -> ApiResult<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ArtifactQuery {
     app: Option<String>,
     model: Option<String>,
@@ -1227,9 +1268,12 @@ async fn validate_change_set(
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let db_state = state.clone();
-    state
-        .db(move |db| preview_for(&db_state, db, &caller, body, None))
-        .await
+    checked(&state, move |db, checks| {
+        let mut caller = caller.clone();
+        still_signed_in(db, &mut caller, checks)?;
+        preview_for(&db_state, db, &caller, body.clone(), None, checks)
+    })
+    .await
 }
 
 /// A change of code, or a removal, of a function that holds named encrypted
@@ -1280,6 +1324,7 @@ pub(super) fn preview_for(
     caller: &Caller,
     mut body: Value,
     package: Option<meta::PackageOrigin>,
+    checks: &mut ScriptChecks,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let change = change_of(package.as_ref());
     require_designer_with(db_state, db, caller, change)?;
@@ -1287,7 +1332,7 @@ pub(super) fn preview_for(
     let allow_scripts =
         package.is_some() || body.get("source").and_then(Value::as_str) == Some("designer");
     let registry = load_registry(db_state, db, caller)?;
-    let read = designer_read(db_state, db, caller, &registry)?;
+    let read = read_once(db_state, db, caller, &registry, checks)?;
     if package.is_some() {
         body["baseRevision"] = json!(read.revision(&stored));
     }
@@ -1302,7 +1347,7 @@ pub(super) fn preview_for(
         allow_scripts,
         false,
     )?;
-    check_scripts(caller, &read, &mut preview)?;
+    check_scripts(caller, &read, &mut preview, checks)?;
     if !preview.valid {
         return Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1397,8 +1442,9 @@ pub(super) fn ai_check_scripts(
     caller: &Caller,
     apps: &std::collections::BTreeSet<String>,
     preview: &mut meta::ChangeSetPreview,
+    checks: &mut ScriptChecks,
 ) -> ApiResult<()> {
-    check_scripts(caller, &ai_read(apps), preview)
+    check_scripts(caller, &ai_read(apps), preview, checks)
 }
 
 pub(super) fn ai_preview(
@@ -1447,195 +1493,204 @@ async fn apply_change_set(
     Json(body): Json<ApplyBody>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            if body.confirmation != Some(true) {
-                return Err(ApiError::invalid(
-                    "confirmation",
-                    "Human confirmation is required",
-                ));
-            }
-            let preview_id = body.preview_id.unwrap_or_default();
-            let (change_set, preview) =
-                match store(&db_state).peek_preview(&preview_id, caller.account_id) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        // Another account's preview looks like a missing one.
-                        if matches!(error, PreviewError::Foreign) {
-                            let _ = refusal(db, &caller, None);
-                        }
-                        return Err(ApiError::new(
-                            StatusCode::GONE,
-                            "preview_expired",
-                            "Preview expired; validate the change set again",
-                        ));
+    checked(&state, move |db, checks| {
+        let mut caller = caller.clone();
+        still_signed_in(db, &mut caller, checks)?;
+        if body.confirmation != Some(true) {
+            return Err(ApiError::invalid(
+                "confirmation",
+                "Human confirmation is required",
+            ));
+        }
+        let preview_id = body.preview_id.clone().unwrap_or_default();
+        let (change_set, preview) =
+            match store(&db_state).peek_preview(&preview_id, caller.account_id) {
+                Ok(value) => value,
+                Err(error) => {
+                    // Another account's preview looks like a missing one.
+                    if matches!(error, PreviewError::Foreign) {
+                        let _ = refusal(db, &caller, None);
                     }
-                };
-            if preview.diff.iter().any(|item| item.high_risk == Some(true))
-                && body.confirm_high_risk != Some(true)
-            {
-                return Err(ApiError::invalid(
-                    "high_risk",
-                    "High-risk changes require separate confirmation",
-                ));
-            }
-            let package = store(&db_state).package_origin(&preview_id, caller.account_id);
-            let change = change_of(package.as_ref());
-            let stored = store(&db_state).load(db)?;
-            let registry = load_registry(&db_state, db, &caller)?;
-            let read = designer_read(&db_state, db, &caller, &registry)?;
-            let stale = || {
-                ApiError::conflict(
-                    "stale_revision",
-                    "Workspace changed; validate the change set again",
-                )
+                    return Err(ApiError::new(
+                        StatusCode::GONE,
+                        "preview_expired",
+                        "Preview expired; validate the change set again",
+                    ));
+                }
             };
-            // Any change to the workspace invalidates the preview. A change that only
-            // touches apps the caller may not customize does not: the candidate is
-            // derived again from what is stored now, and refused only if the caller's
-            // own revision moved.
-            let preview = if metadata_revision(&stored) == preview.workspace_revision {
-                preview
-            } else {
-                let allow_scripts = package.is_some()
-                    || change_set.get("source").and_then(Value::as_str) == Some("designer");
-                let fresh =
-                    preview_change_set_scoped(&stored, &change_set, allow_scripts, &|artifact| {
-                        read.visible(artifact)
-                    });
-                if !fresh.valid || fresh.base_revision != preview.base_revision {
-                    return Err(stale());
-                }
-                fresh
-            };
-            if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
-                return Err(refusal(db, &caller, None));
+        if preview.diff.iter().any(|item| item.high_risk == Some(true))
+            && body.confirm_high_risk != Some(true)
+        {
+            return Err(ApiError::invalid(
+                "high_risk",
+                "High-risk changes require separate confirmation",
+            ));
+        }
+        let package = store(&db_state).package_origin(&preview_id, caller.account_id);
+        let change = change_of(package.as_ref());
+        let stored = store(&db_state).load(db)?;
+        let registry = load_registry(&db_state, db, &caller)?;
+        let read = read_once(&db_state, db, &caller, &registry, checks)?;
+        let stale = || {
+            ApiError::conflict(
+                "stale_revision",
+                "Workspace changed; validate the change set again",
+            )
+        };
+        // Any change to the workspace invalidates the preview. A change that only
+        // touches apps the caller may not customize does not: the candidate is
+        // derived again from what is stored now, and refused only if the caller's
+        // own revision moved.
+        let preview = if metadata_revision(&stored) == preview.workspace_revision {
+            preview
+        } else {
+            let allow_scripts = package.is_some()
+                || change_set.get("source").and_then(Value::as_str) == Some("designer");
+            let fresh =
+                preview_change_set_scoped(&stored, &change_set, allow_scripts, &|artifact| {
+                    read.visible(artifact)
+                });
+            if !fresh.valid || fresh.base_revision != preview.base_revision {
+                return Err(stale());
             }
-            if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
-                for operation in operations {
-                    assert_change_operation(
-                        &db_state, db, &caller, operation, &stored, change, false,
-                    )?;
-                }
+            fresh
+        };
+        if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
+            return Err(refusal(db, &caller, None));
+        }
+        if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
+            for operation in operations {
+                assert_change_operation(&db_state, db, &caller, operation, &stored, change, false)?;
             }
-            // The audit says "package" only for a preview the server built from one.
-            let source = match change_set.get("source").and_then(Value::as_str) {
-                _ if package.is_some() => "package",
-                None | Some("ai") => "designer",
-                Some(other) => other,
-            };
-            seam::run(&db_state.instance.state_dir, "designer", db);
-            let applied = store(&db_state).apply_checked(
-                db,
-                caller.account_id,
-                source,
-                &change_set,
-                &preview,
-                &|tx, stored| {
-                    let after = &preview.candidate_artifacts;
-                    still_allowed(&db_state, tx, &caller, stored, after, change)
-                },
-            );
-            match applied {
-                Ok(revision) => {
-                    store(&db_state).drop_preview(&preview_id);
-                    if let Some(package) = &package {
-                        meta::license::record_package_audit(
-                            db,
-                            caller.account_id,
-                            "metadata.import",
-                            &package.app,
-                            &package.models,
-                            &package.checksum,
-                            "success",
-                        );
-                    }
-                    Ok(Json(json!({
-                        "ok": true,
-                        "revision": revision,
-                        "diff": preview.diff,
-                    })))
+        }
+        // The audit says "package" only for a preview the server built from one.
+        let source = match change_set.get("source").and_then(Value::as_str) {
+            _ if package.is_some() => "package",
+            None | Some("ai") => "designer",
+            Some(other) => other,
+        };
+        seam::run(&db_state.instance.state_dir, "designer", db);
+        let applied = store(&db_state).apply_checked_with(
+            db,
+            caller.account_id,
+            source,
+            &change_set,
+            &preview,
+            &|tx, stored| {
+                let after = &preview.candidate_artifacts;
+                still_allowed(&db_state, tx, &caller, stored, after, change)
+            },
+            Some(checks),
+            |_| Ok(()),
+        );
+        match applied {
+            Ok(revision) => {
+                store(&db_state).drop_preview(&preview_id);
+                if let Some(package) = &package {
+                    meta::license::record_package_audit(
+                        db,
+                        caller.account_id,
+                        "metadata.import",
+                        &package.app,
+                        &package.models,
+                        &package.checksum,
+                        "success",
+                    );
                 }
-                Err(meta::ApplyError::StaleRevision) => Err(stale()),
-                Err(meta::ApplyError::Refused) => Err(refusal(db, &caller, None)),
-                Err(meta::ApplyError::Script(message)) => {
-                    Err(apply_script_refused(&caller, message))
-                }
-                Err(meta::ApplyError::ScriptUnavailable) => Err(script_unavailable()),
-                Err(_) => Err(ApiError::internal()),
+                Ok(Json(json!({
+                    "ok": true,
+                    "revision": revision,
+                    "diff": preview.diff,
+                })))
             }
-        })
-        .await
+            Err(meta::ApplyError::StaleRevision) => Err(stale()),
+            Err(meta::ApplyError::Refused) => Err(refusal(db, &caller, None)),
+            Err(meta::ApplyError::Script(message)) => Err(apply_script_refused(&caller, message)),
+            Err(meta::ApplyError::ScriptUnavailable) => Err(script_unavailable()),
+            Err(meta::ApplyError::ScriptPending) => Err(pending()),
+            Err(_) => Err(ApiError::internal()),
+        }
+    })
+    .await
 }
 
 async fn create_artifact(
     State(state): State<AppState>,
     caller: Caller,
-    Json(mut artifact): Json<Value>,
+    Json(artifact): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            if artifact.get("kind").and_then(Value::as_str) == Some("app")
-                && artifact.get("models").is_none()
+    checked(&state, move |db, checks| {
+        let mut caller = caller.clone();
+        still_signed_in(db, &mut caller, checks)?;
+        let mut artifact = artifact.clone();
+        if artifact.get("kind").and_then(Value::as_str) == Some("app")
+            && artifact.get("models").is_none()
+        {
+            artifact
+                .as_object_mut()
+                .unwrap()
+                .insert("models".into(), json!([]));
+        }
+        assert_placement(&artifact)?;
+        let kind = artifact.get("kind").and_then(Value::as_str).unwrap_or("");
+        let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
+        if kind == "app" && !caller.is_owner {
+            return Err(refusal(db, &caller, Some(name)));
+        }
+        require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
+        audit_once(db, &caller, checks, "metadata.create");
+        if !meta::ARTIFACT_KINDS.contains(&kind) {
+            return Err(ApiError::invalid(
+                "kind",
+                format!("Unsupported kind '{kind}'"),
+            ));
+        }
+        let diagnostics = validate_artifact(&artifact);
+        if !diagnostics.is_empty() {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "error": "Artifact does not match the metadata schema",
+                    "diagnostics": diagnostics,
+                })),
+            ));
+        }
+        let stored = store(&db_state).load(db)?;
+        assert_name_conflicts(
+            &db_state,
+            db,
+            &caller,
+            kind,
+            name,
+            Some(&artifact_app(&artifact)),
+            &stored,
+            DesignChange::Edit,
+        )?;
+        if stored.iter().any(|item| same_identity(item, &artifact)) {
+            return Err(ApiError::conflict(
+                "exists",
+                format!("Artifact '{name}' already exists"),
+            ));
+        }
+        apply_candidate(
+            &db_state,
+            db,
+            &caller,
+            stored,
             {
-                artifact
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("models".into(), json!([]));
-            }
-            assert_placement(&artifact)?;
-            let kind = artifact.get("kind").and_then(Value::as_str).unwrap_or("");
-            let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
-            if kind == "app" && !caller.is_owner {
-                return Err(refusal(db, &caller, Some(name)));
-            }
-            require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
-            owner_access(db, &caller, "metadata.create");
-            if !meta::ARTIFACT_KINDS.contains(&kind) {
-                return Err(ApiError::invalid(
-                    "kind",
-                    format!("Unsupported kind '{kind}'"),
-                ));
-            }
-            let diagnostics = validate_artifact(&artifact);
-            if !diagnostics.is_empty() {
-                return Ok((
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({
-                        "error": "Artifact does not match the metadata schema",
-                        "diagnostics": diagnostics,
-                    })),
-                ));
-            }
-            let stored = store(&db_state).load(db)?;
-            assert_name_conflicts(
-                &db_state,
-                db,
-                &caller,
-                kind,
-                name,
-                Some(&artifact_app(&artifact)),
-                &stored,
-                DesignChange::Edit,
-            )?;
-            if stored.iter().any(|item| same_identity(item, &artifact)) {
-                return Err(ApiError::conflict(
-                    "exists",
-                    format!("Artifact '{name}' already exists"),
-                ));
-            }
-            apply_candidate(&db_state, db, &caller, stored, {
                 let mut next = store(&db_state).load(db)?;
                 next.push(artifact.clone());
                 next
-            })?;
-            Ok((
-                StatusCode::CREATED,
-                Json(json!({ "ok": true, "artifact": artifact, "errors": [] })),
-            ))
-        })
-        .await
+            },
+            checks,
+        )?;
+        Ok((
+            StatusCode::CREATED,
+            Json(json!({ "ok": true, "artifact": artifact, "errors": [] })),
+        ))
+    })
+    .await
 }
 
 async fn upsert_artifact(
@@ -1646,94 +1701,97 @@ async fn upsert_artifact(
     Json(body): Json<Value>,
 ) -> ApiResult<Response> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            let mut artifact = body;
-            if let Some(object) = artifact.as_object_mut() {
-                object.insert("kind".into(), json!(kind));
-                object.insert("name".into(), json!(name));
-                if kind == "app" && object.get("models").is_none() {
-                    object.insert("models".into(), json!([]));
-                }
-                if let Some(app) = &query.app
-                    && object.get("app").is_none()
-                {
-                    object.insert("app".into(), json!(app));
-                }
-                if let Some(model) = &query.model
-                    && object.get("model").is_none()
-                {
-                    object.insert("model".into(), json!(model));
-                }
+    checked(&state, move |db, checks| {
+        let mut caller = caller.clone();
+        still_signed_in(db, &mut caller, checks)?;
+        let (body, kind, name) = (body.clone(), kind.clone(), name.clone());
+        let query = query.clone();
+        let mut artifact = body;
+        if let Some(object) = artifact.as_object_mut() {
+            object.insert("kind".into(), json!(kind));
+            object.insert("name".into(), json!(name));
+            if kind == "app" && object.get("models").is_none() {
+                object.insert("models".into(), json!([]));
             }
-            if !meta::ARTIFACT_KINDS.contains(&kind.as_str()) {
-                return Err(ApiError::invalid(
-                    "kind",
-                    format!("Unsupported kind '{kind}'"),
-                ));
-            }
-            assert_placement(&artifact)?;
-            if kind == "app"
-                && !caller.is_owner
-                && store(&db_state)
-                    .load(db)?
-                    .iter()
-                    .all(|item| item.get("name").and_then(Value::as_str) != Some(name.as_str()))
+            if let Some(app) = &query.app
+                && object.get("app").is_none()
             {
-                return Err(refusal(db, &caller, Some(name.as_str())));
+                object.insert("app".into(), json!(app));
             }
-            require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
-            owner_access(db, &caller, "metadata.upsert");
-            let diagnostics = validate_artifact(&artifact);
-            if !diagnostics.is_empty() {
-                return Ok((
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({
-                        "error": "Artifact does not match the metadata schema",
-                        "diagnostics": diagnostics,
-                    })),
-                )
-                    .into_response());
-            }
-            let stored = store(&db_state).load(db)?;
-            assert_name_conflicts(
-                &db_state,
-                db,
-                &caller,
-                &kind,
-                &name,
-                Some(&artifact_app(&artifact)),
-                &stored,
-                DesignChange::Edit,
-            )?;
-            let matches: Vec<&Value> = stored
-                .iter()
-                .filter(|item| {
-                    item.get("kind").and_then(Value::as_str) == Some(kind.as_str())
-                        && item.get("name").and_then(Value::as_str) == Some(name.as_str())
-                })
-                .collect();
-            if matches.len() > 1 && query.app.is_none() {
-                return Err(ApiError::conflict(
-                    "ambiguous",
-                    format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
-                ));
-            }
-            if let Some(existing) = stored.iter().find(|item| same_identity(item, &artifact))
-                && kind == "app"
+            if let Some(model) = &query.model
+                && object.get("model").is_none()
             {
-                assert_licensed_models(Some(existing), &artifact)?;
+                object.insert("model".into(), json!(model));
             }
-            let mut next: Vec<Value> = stored
+        }
+        if !meta::ARTIFACT_KINDS.contains(&kind.as_str()) {
+            return Err(ApiError::invalid(
+                "kind",
+                format!("Unsupported kind '{kind}'"),
+            ));
+        }
+        assert_placement(&artifact)?;
+        if kind == "app"
+            && !caller.is_owner
+            && store(&db_state)
+                .load(db)?
                 .iter()
-                .filter(|item| !same_identity(item, &artifact))
-                .cloned()
-                .collect();
-            next.push(artifact);
-            apply_candidate(&db_state, db, &caller, stored, next)?;
-            Ok(Json(json!({ "ok": true, "errors": [] })).into_response())
-        })
-        .await
+                .all(|item| item.get("name").and_then(Value::as_str) != Some(name.as_str()))
+        {
+            return Err(refusal(db, &caller, Some(name.as_str())));
+        }
+        require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
+        audit_once(db, &caller, checks, "metadata.upsert");
+        let diagnostics = validate_artifact(&artifact);
+        if !diagnostics.is_empty() {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "error": "Artifact does not match the metadata schema",
+                    "diagnostics": diagnostics,
+                })),
+            )
+                .into_response());
+        }
+        let stored = store(&db_state).load(db)?;
+        assert_name_conflicts(
+            &db_state,
+            db,
+            &caller,
+            &kind,
+            &name,
+            Some(&artifact_app(&artifact)),
+            &stored,
+            DesignChange::Edit,
+        )?;
+        let matches: Vec<&Value> = stored
+            .iter()
+            .filter(|item| {
+                item.get("kind").and_then(Value::as_str) == Some(kind.as_str())
+                    && item.get("name").and_then(Value::as_str) == Some(name.as_str())
+            })
+            .collect();
+        if matches.len() > 1 && query.app.is_none() {
+            return Err(ApiError::conflict(
+                "ambiguous",
+                format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
+            ));
+        }
+        if let Some(existing) = stored.iter().find(|item| same_identity(item, &artifact))
+            && kind == "app"
+        {
+            assert_licensed_models(Some(existing), &artifact)?;
+        }
+        let mut next: Vec<Value> = stored
+            .iter()
+            .filter(|item| !same_identity(item, &artifact))
+            .cloned()
+            .collect();
+        next.push(artifact);
+        apply_candidate(&db_state, db, &caller, stored, next, checks)?;
+        Ok(Json(json!({ "ok": true, "errors": [] })).into_response())
+    })
+    .await
 }
 
 async fn delete_artifact(
@@ -1743,91 +1801,87 @@ async fn delete_artifact(
     Query(query): Query<ArtifactQuery>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            if kind == "app" && name == "system" {
-                return Err(ApiError::invalid("system", "Cannot delete system app"));
-            }
-            require_designer(&db_state, db, &caller)?;
-            owner_access(db, &caller, "metadata.delete");
-            let stored = store(&db_state).load(db)?;
-            let matches: Vec<&Value> = stored
+    checked(&state, move |db, checks| {
+        let mut caller = caller.clone();
+        still_signed_in(db, &mut caller, checks)?;
+        let (kind, name) = (kind.clone(), name.clone());
+        if kind == "app" && name == "system" {
+            return Err(ApiError::invalid("system", "Cannot delete system app"));
+        }
+        require_designer(&db_state, db, &caller)?;
+        audit_once(db, &caller, checks, "metadata.delete");
+        let stored = store(&db_state).load(db)?;
+        let matches: Vec<&Value> = stored
+            .iter()
+            .filter(|item| {
+                ArtifactId::of(item).is_some_and(|id| {
+                    id.matches_filter(&kind, &name, query.app.as_deref(), query.model.as_deref())
+                })
+            })
+            .collect();
+        let requested = query.app.as_deref();
+        // A match the caller may not design is refused before any ambiguity is
+        // reported, so the answer does not reveal what exists elsewhere.
+        if !caller.is_owner
+            && matches
                 .iter()
-                .filter(|item| {
-                    ArtifactId::of(item).is_some_and(|id| {
-                        id.matches_filter(
-                            &kind,
-                            &name,
-                            query.app.as_deref(),
-                            query.model.as_deref(),
-                        )
-                    })
-                })
-                .collect();
-            let requested = query.app.as_deref();
-            // A match the caller may not design is refused before any ambiguity is
-            // reported, so the answer does not reveal what exists elsewhere.
-            if !caller.is_owner
-                && matches
-                    .iter()
-                    .any(|item| !may_design(&db_state, db, &caller, &artifact_app(item)))
-            {
-                return Err(refusal(db, &caller, requested));
-            }
-            if matches.len() > 1 {
-                return Err(ApiError::conflict(
-                    "ambiguous",
-                    format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
-                ));
-            }
-            let Some(existing) = matches.first().copied() else {
-                return Err(if caller.is_owner {
-                    ApiError::not_found()
-                } else {
-                    refusal(db, &caller, requested)
-                });
-            };
-            if kind == "app" && !caller.is_owner {
-                return Err(refusal(db, &caller, Some(&name)));
-            }
-            require_design(&db_state, db, &caller, &artifact_app(existing), false)?;
-            let existing_id = ArtifactId::of(existing);
-            let next: Vec<Value> = stored
-                .iter()
-                .filter(|artifact| {
-                    if ArtifactId::of(artifact) == existing_id {
-                        return false;
-                    }
-                    !(kind == "app"
-                        && artifact.get("app").and_then(Value::as_str) == Some(name.as_str()))
-                })
-                .cloned()
-                .collect();
-            let orphaned_tables: Vec<String> = stored
-                .iter()
-                .filter(|artifact| {
-                    artifact.get("kind").and_then(Value::as_str) == Some("table")
-                        && (ArtifactId::of(artifact) == existing_id
-                            || (kind == "app"
-                                && artifact.get("app").and_then(Value::as_str)
-                                    == Some(name.as_str())))
-                })
-                .filter_map(|artifact| {
-                    artifact
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .collect();
-            apply_candidate(&db_state, db, &caller, stored, next)?;
-            Ok(Json(
-                json!({ "ok": true, "errors": [], "orphanedTables": orphaned_tables }),
-            ))
-        })
-        .await
+                .any(|item| !may_design(&db_state, db, &caller, &artifact_app(item)))
+        {
+            return Err(refusal(db, &caller, requested));
+        }
+        if matches.len() > 1 {
+            return Err(ApiError::conflict(
+                "ambiguous",
+                format!("Lookup of {kind} '{name}' is ambiguous; name the app and model"),
+            ));
+        }
+        let Some(existing) = matches.first().copied() else {
+            return Err(if caller.is_owner {
+                ApiError::not_found()
+            } else {
+                refusal(db, &caller, requested)
+            });
+        };
+        if kind == "app" && !caller.is_owner {
+            return Err(refusal(db, &caller, Some(&name)));
+        }
+        require_design(&db_state, db, &caller, &artifact_app(existing), false)?;
+        let existing_id = ArtifactId::of(existing);
+        let next: Vec<Value> = stored
+            .iter()
+            .filter(|artifact| {
+                if ArtifactId::of(artifact) == existing_id {
+                    return false;
+                }
+                !(kind == "app"
+                    && artifact.get("app").and_then(Value::as_str) == Some(name.as_str()))
+            })
+            .cloned()
+            .collect();
+        let orphaned_tables: Vec<String> = stored
+            .iter()
+            .filter(|artifact| {
+                artifact.get("kind").and_then(Value::as_str) == Some("table")
+                    && (ArtifactId::of(artifact) == existing_id
+                        || (kind == "app"
+                            && artifact.get("app").and_then(Value::as_str) == Some(name.as_str())))
+            })
+            .filter_map(|artifact| {
+                artifact
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
+        apply_candidate(&db_state, db, &caller, stored, next, checks)?;
+        Ok(Json(
+            json!({ "ok": true, "errors": [], "orphanedTables": orphaned_tables }),
+        ))
+    })
+    .await
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ModelBody {
     label: Option<String>,
     layer: Option<String>,
@@ -1841,13 +1895,16 @@ async fn put_model(
     Json(body): Json<ModelBody>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
+    checked(&state, move |db, checks| {
+        let mut caller = caller.clone();
+        still_signed_in(db, &mut caller, checks)?;
+        let body = body.clone();
+        let (app, model) = (app.clone(), model.clone());
             if app == "system" {
                 return Err(ApiError::invalid("system", "Cannot modify system models"));
             }
             require_design(&db_state, db, &caller, &app, false)?;
-            owner_access(db, &caller, "metadata.model");
+            audit_once(db, &caller, checks, "metadata.model");
             let layer = body.layer.ok_or_else(|| ApiError::invalid("layer", "layer is required"))?;
             if meta::Layer::parse(&layer).is_none() {
                 return Err(ApiError::invalid("layer", format!("Invalid layer '{layer}'")));
@@ -1916,10 +1973,10 @@ async fn put_model(
                     }
                 })
                 .collect();
-            apply_candidate(&db_state, db, &caller, stored, next)?;
+            apply_candidate(&db_state, db, &caller, stored, next, checks)?;
             Ok(Json(json!({ "ok": true, "errors": [] })))
-        })
-        .await
+    })
+    .await
 }
 
 async fn delete_model(
@@ -1928,61 +1985,61 @@ async fn delete_model(
     Path((app, model)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            if app == "system" {
-                return Err(ApiError::invalid("system", "Cannot modify system models"));
-            }
-            require_design(&db_state, db, &caller, &app, false)?;
-            owner_access(db, &caller, "metadata.model");
-            let stored = store(&db_state).load(db)?;
-            if stored.iter().any(|artifact| {
-                artifact.get("kind").and_then(Value::as_str) == Some("app")
+    checked(&state, move |db, checks| {
+        let mut caller = caller.clone();
+        still_signed_in(db, &mut caller, checks)?;
+        let (app, model) = (app.clone(), model.clone());
+        if app == "system" {
+            return Err(ApiError::invalid("system", "Cannot modify system models"));
+        }
+        require_design(&db_state, db, &caller, &app, false)?;
+        audit_once(db, &caller, checks, "metadata.model");
+        let stored = store(&db_state).load(db)?;
+        if stored.iter().any(|artifact| {
+            artifact.get("kind").and_then(Value::as_str) == Some("app")
+                && artifact.get("name").and_then(Value::as_str) == Some(app.as_str())
+                && artifact
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|item| {
+                        item.get("name").and_then(Value::as_str) == Some(model.as_str())
+                            && item.get("license").is_some()
+                    })
+        }) {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "license",
+                "Cannot remove a licensed model through ordinary customization",
+            ));
+        }
+        let next: Vec<Value> = stored
+            .iter()
+            .filter(|artifact| {
+                !(artifact.get("app").and_then(Value::as_str) == Some(app.as_str())
+                    && artifact.get("model").and_then(Value::as_str) == Some(model.as_str()))
+            })
+            .map(|artifact| {
+                if artifact.get("kind").and_then(Value::as_str) == Some("app")
                     && artifact.get("name").and_then(Value::as_str) == Some(app.as_str())
-                    && artifact
-                        .get("models")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .any(|item| {
-                            item.get("name").and_then(Value::as_str) == Some(model.as_str())
-                                && item.get("license").is_some()
-                        })
-            }) {
-                return Err(ApiError::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "license",
-                    "Cannot remove a licensed model through ordinary customization",
-                ));
-            }
-            let next: Vec<Value> = stored
-                .iter()
-                .filter(|artifact| {
-                    !(artifact.get("app").and_then(Value::as_str) == Some(app.as_str())
-                        && artifact.get("model").and_then(Value::as_str) == Some(model.as_str()))
-                })
-                .map(|artifact| {
-                    if artifact.get("kind").and_then(Value::as_str) == Some("app")
-                        && artifact.get("name").and_then(Value::as_str) == Some(app.as_str())
-                    {
-                        let mut manifest = artifact.clone();
-                        if let Some(models) =
-                            manifest.get_mut("models").and_then(Value::as_array_mut)
-                        {
-                            models.retain(|item| {
-                                item.get("name").and_then(Value::as_str) != Some(model.as_str())
-                            });
-                        }
-                        manifest
-                    } else {
-                        artifact.clone()
+                {
+                    let mut manifest = artifact.clone();
+                    if let Some(models) = manifest.get_mut("models").and_then(Value::as_array_mut) {
+                        models.retain(|item| {
+                            item.get("name").and_then(Value::as_str) != Some(model.as_str())
+                        });
                     }
-                })
-                .collect();
-            apply_candidate(&db_state, db, &caller, stored, next)?;
-            Ok(Json(json!({ "ok": true, "errors": [] })))
-        })
-        .await
+                    manifest
+                } else {
+                    artifact.clone()
+                }
+            })
+            .collect();
+        apply_candidate(&db_state, db, &caller, stored, next, checks)?;
+        Ok(Json(json!({ "ok": true, "errors": [] })))
+    })
+    .await
 }
 
 async fn reload(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
@@ -2141,6 +2198,7 @@ fn apply_candidate(
     caller: &Caller,
     before: Vec<Value>,
     after: Vec<Value>,
+    checks: &mut ScriptChecks,
 ) -> ApiResult<()> {
     if owner_only_diff(&before, &after) && !caller.is_owner {
         return Err(refusal(db, caller, None));
@@ -2186,7 +2244,7 @@ fn apply_candidate(
         candidate_artifacts: after,
     };
     seam::run(&state.instance.state_dir, "designer", db);
-    let applied = store(state).apply_checked(
+    let applied = store(state).apply_checked_with(
         db,
         caller.account_id,
         "designer",
@@ -2196,6 +2254,8 @@ fn apply_candidate(
             let after = &preview.candidate_artifacts;
             still_allowed(state, tx, caller, stored, after, DesignChange::Edit)
         },
+        Some(checks),
+        |_| Ok(()),
     );
     applied.map_err(|error| match error {
         meta::ApplyError::Refused => refusal(db, caller, None),
@@ -2210,6 +2270,7 @@ fn apply_candidate(
         }
         meta::ApplyError::Script(message) => apply_script_refused(caller, message),
         meta::ApplyError::ScriptUnavailable => script_unavailable(),
+        meta::ApplyError::ScriptPending => pending(),
         _ => ApiError::internal(),
     })?;
     Ok(())
@@ -2368,6 +2429,7 @@ fn check_scripts(
     caller: &Caller,
     read: &DesignerRead,
     preview: &mut meta::ChangeSetPreview,
+    checks: &mut ScriptChecks,
 ) -> ApiResult<()> {
     if !caller.is_owner
         || !preview.valid
@@ -2378,8 +2440,14 @@ fn check_scripts(
     {
         return Ok(());
     }
-    let check = |artifacts: &[Value]| -> ApiResult<Vec<(String, String, String)>> {
-        match validate_publication(&meta::preview_registry(artifacts).0) {
+    if !checks.same_workspace(&preview.workspace_revision) {
+        return Err(ApiError::conflict(
+            "stale_revision",
+            "Workspace changed; validate the change set again",
+        ));
+    }
+    let mut check = |artifacts: &[Value]| -> ApiResult<Vec<(String, String, String)>> {
+        match checks.publication(artifacts).ok_or_else(pending)? {
             Ok(()) => Ok(Vec::new()),
             Err(PublicationError::Unavailable) => Err(script_unavailable()),
             Err(PublicationError::Refused(errors)) => Ok(errors

@@ -1,0 +1,286 @@
+//! The script check of a change runs without the database lock. Others can save
+//! meanwhile, and a change made during the check is never overtaken by it.
+#[path = "common/auth.rs"]
+mod auth;
+#[path = "common/js.rs"]
+mod js;
+
+use auth::*;
+use axum::http::StatusCode;
+use js::*;
+use serde_json::{Value, json};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Holds the next script check of the instance until the test lets it go.
+struct Held {
+    started: Receiver<()>,
+    release: Sender<()>,
+}
+
+impl Held {
+    fn next_check(dir: &Dir) -> Self {
+        let (started_in, started) = channel();
+        let (release, release_in) = channel::<()>();
+        let once = Arc::new(Mutex::new(Some((started_in, release_in))));
+        formalys::js::test_seam::on_check(dir.path(), move || {
+            let first = once.lock().unwrap().take();
+            if let Some((started, release)) = first {
+                started.send(()).unwrap();
+                let _ = release.recv_timeout(Duration::from_secs(30));
+            }
+        });
+        Self { started, release }
+    }
+
+    async fn wait(&self) {
+        for _ in 0..3000 {
+            if self.started.try_recv().is_ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no script check started");
+    }
+}
+
+fn rules(code: &str) -> Value {
+    json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Base","layer":"DEV","code":code})
+}
+
+fn kind(name: &str) -> Value {
+    json!({"kind":"enum","name":name,"app":"sales","model":"Base","layer":"DEV",
+        "values":[{"name":"First","value":1}]})
+}
+
+/// A site that already runs a hook on every save.
+async fn site(label: &str) -> (Dir, axum::Router, String) {
+    let (dir, app, owner) = owner_site(label).await;
+    publish(
+        &app,
+        &owner,
+        rules("kernel.events.on('SALES_Customer', 'onInserting', (e) => {});"),
+    )
+    .await;
+    (dir, app, owner)
+}
+
+async fn revision(app: &axum::Router, owner: &str) -> Value {
+    send(
+        app,
+        "GET",
+        "/api/designer/snapshot",
+        None,
+        Some(owner),
+        None,
+    )
+    .await
+    .json()["revision"]
+        .clone()
+}
+
+fn post(
+    app: &axum::Router,
+    session: &str,
+    path: &'static str,
+    body: Value,
+) -> tokio::task::JoinHandle<Reply> {
+    let (app, session) = (app.clone(), session.to_string());
+    tokio::spawn(async move { send(&app, "POST", path, Some(body), Some(&session), None).await })
+}
+
+async fn preview(app: &axum::Router, owner: &str) -> tokio::task::JoinHandle<Reply> {
+    let code = "kernel.events.on('SALES_Customer', 'onUpdating', (e) => {});";
+    let set = json!({"version":1,"baseRevision":revision(app, owner).await,"source":"designer",
+        "operations":[{"op":"upsert","kind":"script","name":"SALES_Rules","artifact":rules(code)}]});
+    post(app, owner, "/api/designer/change-sets/validate", set)
+}
+
+fn apply(app: &axum::Router, owner: &str, previewed: &Reply) -> tokio::task::JoinHandle<Reply> {
+    assert_eq!(previewed.status, StatusCode::OK, "{}", previewed.json());
+    post(
+        app,
+        owner,
+        "/api/designer/change-sets/apply",
+        json!({"previewId": previewed.json()["previewId"], "confirmation": true, "confirmHighRisk": true}),
+    )
+}
+
+async fn saves(app: &axum::Router, owner: &str) {
+    let saved = tokio::time::timeout(
+        Duration::from_secs(4),
+        record(app, owner, "SALES_Customer", json!({"name": "a"})),
+    )
+    .await
+    .expect("a save waited for the script check");
+    assert_eq!(
+        saved.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+}
+
+fn disable_accounts(dir: &Dir) {
+    let db = rusqlite::Connection::open(dir.path().join("web.db")).unwrap();
+    db.execute("UPDATE FW_Account SET enabled=0", []).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_is_saved_while_a_preview_is_checked() {
+    let (dir, app, owner) = site("check-preview-save").await;
+    let held = Held::next_check(&dir);
+    let previewed = preview(&app, &owner).await;
+    held.wait().await;
+    saves(&app, &owner).await;
+    assert!(!previewed.is_finished());
+    held.release.send(()).unwrap();
+    let reply = previewed.await.unwrap();
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert!(reply.json()["previewId"].is_string());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_change_during_the_check_makes_the_preview_stale() {
+    let (dir, app, owner) = site("check-preview-stale").await;
+    let held = Held::next_check(&dir);
+    let previewed = preview(&app, &owner).await;
+    held.wait().await;
+    publish(&app, &owner, kind("SALES_Kind")).await;
+    held.release.send(()).unwrap();
+    let reply = previewed.await.unwrap();
+    assert_ne!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert!(reply.json()["previewId"].is_null(), "{}", reply.json());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_lost_during_the_check_refuses_the_preview() {
+    let (dir, app, owner) = site("check-preview-right").await;
+    let held = Held::next_check(&dir);
+    let previewed = preview(&app, &owner).await;
+    held.wait().await;
+    disable_accounts(&dir);
+    held.release.send(()).unwrap();
+    let reply = previewed.await.unwrap();
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.json());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_change_during_the_check_of_a_confirmation_applies_nothing() {
+    let (dir, app, owner) = site("check-apply-stale").await;
+    let previewed = preview(&app, &owner).await.await.unwrap();
+    let held = Held::next_check(&dir);
+    let applied = apply(&app, &owner, &previewed);
+    held.wait().await;
+    saves(&app, &owner).await;
+    publish(&app, &owner, kind("SALES_Kind")).await;
+    let before = revision(&app, &owner).await;
+    held.release.send(()).unwrap();
+    let reply = applied.await.unwrap();
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.json());
+    assert_eq!(reply.json()["code"], "stale_revision");
+    assert_eq!(revision(&app, &owner).await, before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_lost_during_the_check_of_a_confirmation_applies_nothing() {
+    let (dir, app, owner) = site("check-apply-right").await;
+    let previewed = preview(&app, &owner).await.await.unwrap();
+    let held = Held::next_check(&dir);
+    let applied = apply(&app, &owner, &previewed);
+    held.wait().await;
+    disable_accounts(&dir);
+    held.release.send(()).unwrap();
+    let reply = applied.await.unwrap();
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.json());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_is_saved_while_code_published_directly_is_checked() {
+    let (dir, app, owner) = site("check-create-save").await;
+    let held = Held::next_check(&dir);
+    let made = post(&app, &owner, "/api/designer/artifacts", kind("SALES_Kind"));
+    held.wait().await;
+    saves(&app, &owner).await;
+    held.release.send(()).unwrap();
+    let reply = made.await.unwrap();
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.json());
+}
+
+async fn with_token(
+    app: &axum::Router,
+    token: &str,
+    path: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("host", HOST)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let address: std::net::SocketAddr = "127.9.9.9:40000".parse().unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(address));
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_is_saved_while_a_staged_change_is_checked() {
+    let (dir, app, owner) = site("check-staged-save").await;
+    let minted = send(
+        &app,
+        "POST",
+        "/api/system/ai-tokens",
+        Some(json!({"name":"tool","apps":["sales"],"scopes":["inspect","propose"]})),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(minted.status, StatusCode::CREATED, "{}", minted.json());
+    let token = minted.json()["token"].as_str().unwrap().to_string();
+    let workspace = {
+        use tower::ServiceExt;
+        let mut request = axum::http::Request::builder()
+            .uri("/api/v1/ai/workspace")
+            .header("host", HOST)
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let address: std::net::SocketAddr = "127.9.9.9:40000".parse().unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(address));
+        let response = app.clone().oneshot(request).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let artifact = rules("kernel.events.on('SALES_Customer', 'onUpdating', (e) => {});");
+    let set = json!({"version":1,"baseRevision":workspace["revision"],
+        "operations":[{"op":"upsert","kind":"script","name":"SALES_Rules","artifact":artifact}]});
+    let held = Held::next_check(&dir);
+    let staged = {
+        let app = app.clone();
+        tokio::spawn(async move { with_token(&app, &token, "/api/v1/ai/proposals", set).await })
+    };
+    held.wait().await;
+    saves(&app, &owner).await;
+    held.release.send(()).unwrap();
+    let (status, body) = staged.await.unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
