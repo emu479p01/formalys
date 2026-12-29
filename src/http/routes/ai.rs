@@ -526,6 +526,7 @@ fn stage(
     }
     let mut apps = scoped_operation_apps(&change_set, &stored, &token.apps)?;
     let mut preview = designer::ai_preview(state, db, &caller, &change_set, &stored, &token.apps)?;
+    designer::ai_check_scripts(&caller, &token.apps, &mut preview)?;
     if !preview.valid {
         // Only the generic answer: nothing of the token's own to report.
         if preview.registry_errors.is_empty()
@@ -908,6 +909,11 @@ async fn approve_proposal(
                             StatusCode::UNPROCESSABLE_ENTITY,
                             "script",
                             "Executable metadata failed validation",
+                        ),
+                        meta::ApplyError::ScriptUnavailable => ApiError::new(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "script_check_unavailable",
+                            "The scripts could not be checked right now. Try again.",
                         ),
                         _ => ApiError::internal(),
                     })?;

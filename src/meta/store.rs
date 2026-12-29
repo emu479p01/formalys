@@ -3,6 +3,7 @@ use super::changeset::ChangeSetPreview;
 use super::registry::{ApplyHook, HookRefusal, Registry};
 use super::types::{is_executable_kind, *};
 use super::validate::build_registry;
+use crate::js::worker::PublicationError;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use sha2::Digest;
@@ -278,7 +279,16 @@ impl MetaStore {
                 Arc::new(build_registry(&stored).map_err(ApplyError::Registry)?)
             };
         }
-        crate::js::worker::validate_publication(&after).map_err(ApplyError::Script)?;
+        crate::js::worker::validate_publication(&after).map_err(|error| match error {
+            PublicationError::Refused(errors) => ApplyError::Script(
+                errors
+                    .into_iter()
+                    .next()
+                    .map(|first| first.error)
+                    .unwrap_or_default(),
+            ),
+            PublicationError::Unavailable => ApplyError::ScriptUnavailable,
+        })?;
         persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
@@ -358,6 +368,8 @@ pub enum ApplyError {
     Hook(HookRefusal),
     /// Script code in the candidate does not load. The message names the artifact and line.
     Script(String),
+    /// The script code could not be checked, so nothing was published.
+    ScriptUnavailable,
     StaleRevision,
     /// The writer no longer has the right to make this change.
     Refused,

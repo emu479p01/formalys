@@ -1,5 +1,5 @@
 use crate::{meta::Registry, own_program};
-use formalys_js::{Limits, Program, ScriptError, Worker, WorkerCommand};
+use formalys_js::{Limits, LoadError, Program, ScriptError, Worker, WorkerCommand};
 use std::{
     ops::{Deref, DerefMut},
     path::PathBuf,
@@ -130,6 +130,20 @@ pub(crate) fn load(
     registry: &Registry,
     budget: Budget,
 ) -> Result<Option<WorkerLease>, ScriptError> {
+    match start(registry, budget)? {
+        None => Ok(None),
+        Some((worker, errors)) => match errors.first() {
+            Some(error) => Err(ScriptError::new("ScriptLoadError", &error.error)),
+            None => Ok(Some(worker)),
+        },
+    }
+}
+
+/// A worker for the registry's code, with what did not load. `None` without code.
+fn start(
+    registry: &Registry,
+    budget: Budget,
+) -> Result<Option<(WorkerLease, Vec<LoadError>)>, ScriptError> {
     let program = program(registry)?;
     if !program
         .scripts
@@ -153,22 +167,43 @@ pub(crate) fn load(
         wall_ms: budget.wall_ms(),
         ..Limits::default()
     };
-    let (worker, errors) = Worker::spawn(&command, &program, limits).map_err(|_| load_failed())?;
-    if let Some(error) = errors.first() {
-        return Err(ScriptError::new("ScriptLoadError", &error.error));
-    }
-    Ok(Some(WorkerLease {
-        worker,
-        _slot: slot,
-    }))
+    let (worker, errors) = Worker::spawn(&command, &program, limits).map_err(|error| {
+        match error.name.as_str() {
+            // The code itself ran too long while it loaded.
+            "Timeout" => ScriptError::new("Timeout", "Scripts did not finish loading in time"),
+            _ => load_failed(),
+        }
+    })?;
+    Ok(Some((
+        WorkerLease {
+            worker,
+            _slot: slot,
+        },
+        errors,
+    )))
 }
 
-/// Refuses a publication whose script code does not load. The message names
-/// the artifact and the line, as the script loader reports it.
-pub(crate) fn validate_publication(registry: &Registry) -> Result<(), String> {
-    load(registry, Budget::Hook)
-        .map(drop)
-        .map_err(|error| error.message)
+/// Why script code cannot be published.
+pub(crate) enum PublicationError {
+    /// The code does not load. Each message names the artifact and the line, as
+    /// the script loader reports it; the name is empty if no one artifact is to blame.
+    Refused(Vec<LoadError>),
+    /// No worker could check the code, so nothing is known about it.
+    Unavailable,
+}
+
+/// Refuses a publication whose script code does not load.
+pub(crate) fn validate_publication(registry: &Registry) -> Result<(), PublicationError> {
+    match start(registry, Budget::Hook) {
+        Ok(Some((_, errors))) if !errors.is_empty() => Err(PublicationError::Refused(errors)),
+        Ok(_) => Ok(()),
+        Err(error) if error.name == "Timeout" => Err(PublicationError::Refused(vec![LoadError {
+            kind: "script".into(),
+            name: String::new(),
+            error: error.message,
+        }])),
+        Err(_) => Err(PublicationError::Unavailable),
+    }
 }
 
 /// The binary that serves the worker protocol: the server's own image. Test
@@ -196,6 +231,21 @@ fn load_failed() -> ScriptError {
 #[cfg(test)]
 mod tests {
     use super::Budget;
+
+    #[test]
+    fn a_busy_worker_says_nothing_about_the_code() {
+        let _taken = super::Slot::acquire(false).unwrap();
+        let registry = crate::meta::build_registry(&[
+            serde_json::json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"}]}),
+            serde_json::json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Base",
+                "layer":"DEV","code":"const ok = 1;"}),
+        ])
+        .unwrap();
+        assert!(matches!(
+            super::validate_publication(&registry),
+            Err(super::PublicationError::Unavailable)
+        ));
+    }
 
     #[test]
     fn only_a_call_outside_a_transaction_gets_the_long_budget() {

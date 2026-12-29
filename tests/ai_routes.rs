@@ -1193,3 +1193,47 @@ async fn a_refused_draft_names_the_tokens_own_artifact_and_field() {
         missing.0.replace("SALES_Nothing", "X")
     );
 }
+
+/// A token hears why its own script is refused, and nothing about code outside its apps.
+#[tokio::test]
+async fn a_refused_script_draft_names_only_the_tokens_own_code() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h
+        .mint(1, &["sales"], &["inspect", "validate", "propose"])
+        .await;
+    let script = |name: &str, app: &str, code: &str| json!({"kind":"script","name":name,"app":app,"model":"Base","layer":"DEV","code":code});
+    let validate = |artifact: Value| {
+        let h = &h;
+        let token = &token;
+        async move {
+            let set = h.change_set(token, vec![artifact]).await;
+            h.call("POST", VALIDATE, None, Some(token), set).await
+        }
+    };
+    let (status, body) = validate(script("SALES_Rules", "sales", "const a = 1;\nprocess.x;")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["valid"], false, "{body}");
+    assert!(body.to_string().contains("SALES_Rules"), "{body}");
+    assert!(body.to_string().contains("line 2"), "{body}");
+
+    // Stored code of another app that does not load.
+    let hidden = script(
+        "HIDDEN_Rules",
+        "hidden",
+        "const hiddenName = 1;\nprocess.x;",
+    );
+    h.db()
+        .execute(
+            "INSERT INTO FW_Artifact(kind,name,app,model,json) VALUES('script','HIDDEN_Rules','hidden','Base',?1)",
+            params![hidden.to_string()],
+        )
+        .unwrap();
+    let (status, body) = validate(script("SALES_Rules", "sales", "const a = 1;")).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("HIDDEN"), "{body}");
+    assert!(!body.to_string().contains("hidden"), "{body}");
+
+    let (_, body) = validate(script("SALES_Rules", "sales", "const a = 1;\nprocess.x;")).await;
+    assert!(body.to_string().contains("SALES_Rules"), "{body}");
+    assert!(!body.to_string().contains("HIDDEN"), "{body}");
+}

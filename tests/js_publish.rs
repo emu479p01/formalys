@@ -130,3 +130,107 @@ async fn an_async_event_handler_is_refused_at_publication() {
         "{message}"
     );
 }
+
+async fn preview(app: &axum::Router, owner: &str, artifact: Value) -> Reply {
+    let snapshot = send(
+        app,
+        "GET",
+        "/api/designer/snapshot",
+        None,
+        Some(owner),
+        None,
+    )
+    .await;
+    let set = json!({"version":1,"baseRevision":snapshot.json()["revision"],"source":"designer",
+        "operations":[{"op":"upsert","kind":artifact["kind"],"name":artifact["name"],"artifact":artifact}]});
+    send(
+        app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(set),
+        Some(owner),
+        None,
+    )
+    .await
+}
+
+fn refused_preview(reply: &Reply) {
+    let body = reply.json();
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["valid"], false, "{body}");
+    assert!(body.get("previewId").is_none(), "{body}");
+    assert_eq!(body["diagnostics"][0]["code"], "script_refused", "{body}");
+    let message = body["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("SALES_Rules") && message.contains("line 2"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_preview_refuses_script_code_that_apply_would_refuse() {
+    let (_dir, app, owner) = owner_site("publish-preview").await;
+    refused_preview(&preview(&app, &owner, rules("const ok = 1;\nprocess.exit(1);\n")).await);
+
+    let fine = preview(&app, &owner, rules("const ok = 1;")).await;
+    assert_eq!(fine.status, StatusCode::OK, "{}", fine.json());
+    assert!(fine.json()["previewId"].is_string());
+}
+
+#[tokio::test]
+async fn a_package_preview_refuses_script_code_that_apply_would_refuse() {
+    let (_dir, app, owner) = owner_site("publish-package").await;
+    publish(&app, &owner, rules("const ok = 1;")).await;
+    let exported = send(
+        &app,
+        "GET",
+        "/api/designer/packages/app/sales/export",
+        None,
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(exported.status, StatusCode::OK);
+    let mut package = exported.json();
+    for artifact in package["artifacts"].as_array_mut().unwrap() {
+        if artifact["name"] == "SALES_Rules" {
+            artifact["code"] = json!("const ok = 1;\nprocess.exit(1);\n");
+        }
+    }
+    package.as_object_mut().unwrap().remove("checksum");
+    let packed = formalys::meta::package::pack(package).unwrap();
+    let package: Value = serde_json::from_str(&packed).unwrap();
+    let reply = send(
+        &app,
+        "POST",
+        "/api/designer/packages/import/preview",
+        Some(package),
+        Some(&owner),
+        None,
+    )
+    .await;
+    refused_preview(&reply);
+}
+
+#[tokio::test]
+async fn a_preview_without_executable_changes_does_not_load_scripts() {
+    let (dir, app, owner) = owner_site("publish-unrelated").await;
+    publish(&app, &owner, rules("const ok = 1;")).await;
+    // Stored code that no longer loads is not what an unrelated change is about.
+    let db = rusqlite::Connection::open(dir.path().join("web.db")).unwrap();
+    db.execute(
+        "UPDATE FW_Artifact SET json=json_set(json,'$.code','(') WHERE name='SALES_Rules'",
+        [],
+    )
+    .unwrap();
+    db.execute("UPDATE FW_MetaRevision SET revision=revision+1", [])
+        .ok();
+    let reply = preview(
+        &app,
+        &owner,
+        json!({"kind":"enum","name":"SALES_Kind","app":"sales","model":"Base","layer":"DEV",
+            "values":[{"name":"First","value":1}]}),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+}
