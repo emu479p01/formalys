@@ -7,6 +7,7 @@ mod client;
 mod program;
 mod protocol;
 pub mod sandbox;
+mod web_url;
 mod worker;
 
 pub use client::{Dispatch, Host, Invocation, LoadError, Worker, WorkerCommand};

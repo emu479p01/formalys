@@ -1,6 +1,7 @@
 //! Service tokens for `/api/views/*`. A token carries no rights of its own:
 //! every request reads its creator's rights again.
 use crate::access::{ActorVia, record_audit};
+use crate::auth::store::may_change_account;
 use crate::auth::{Caller, SessionBinding};
 use crate::data::DataError;
 use crate::http::error::{ApiError, ApiResult};
@@ -105,7 +106,8 @@ pub fn list(db: &mut Connection, caller: &Caller) -> ApiResult<Value> {
     require_owner(&tx, caller)?;
     let sql = format!(
         "SELECT id, name, {}, {}, {}, {}, createdBy,
-                revokedAt IS NULL AND (expiresAt IS NULL OR expiresAt > unixepoch())
+                revokedAt IS NULL AND (expiresAt IS NULL OR expiresAt > unixepoch()),
+                account_id
          FROM FW_ViewToken ORDER BY id DESC",
         iso("expiresAt"),
         iso("lastUsedAt"),
@@ -132,6 +134,7 @@ pub fn list(db: &mut Connection, caller: &Caller) -> ApiResult<Value> {
                 "revokedAt": row.get::<_, Option<String>>(4)?,
                 "createdAt": row.get::<_, String>(5)?,
                 "createdBy": row.get::<_, String>(6)?,
+                "canRevoke": may_change_account(&tx, caller.account_id, row.get(8)?)?,
                 "views": views,
             }));
         }
@@ -251,6 +254,18 @@ pub fn revoke(db: &mut Connection, caller: &Caller, id: &str) -> ApiResult<Value
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     require_owner(&tx, caller)?;
     let id: i64 = id.parse().unwrap_or(0);
+    let creator: Option<i64> = tx
+        .query_row(
+            "SELECT account_id FROM FW_ViewToken WHERE id=?1 AND revokedAt IS NULL",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(creator) = creator
+        && !may_change_account(&tx, caller.account_id, creator)?
+    {
+        return Err(ApiError::forbidden());
+    }
     let changed = tx.execute(
         "UPDATE FW_ViewToken SET revokedAt=unixepoch() WHERE id=?1 AND revokedAt IS NULL",
         [id],

@@ -256,8 +256,36 @@ async fn an_added_master_admin_cannot_change_other_master_admins() {
         "INSERT INTO FW_AiToken(id, account_id, name, token_hash, apps_json, scopes_json, expires_at, created_at)
            VALUES(1,1,'t',randomblob(32),'[]','[]',9999999999,1);
          INSERT INTO FW_Identity(id, account_id, issuer, subject, email, provider)
-           VALUES(1,1,'https://issuer.example.test','s','owner@example.test','oidc');",
+           VALUES(1,1,'https://issuer.example.test','s','owner@example.test','oidc');
+         INSERT INTO FW_ViewToken(id, name, tokenHash, account_id, createdBy)
+           VALUES(1,'primary',randomblob(32),1,'owner@example.test'),
+                 (2,'other',randomblob(32),3,'third@example.test'),
+                 (3,'own',randomblob(32),2,'second@example.test'),
+                 (4,'mine too',randomblob(32),2,'second@example.test');",
     );
+    let revoke = |id: i64| format!("/api/system/view-tokens/{id}/revoke");
+    let list = w
+        .send("GET", "/api/system/view-tokens", json!({}), &second)
+        .await
+        .json();
+    let may: Vec<_> = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["id"].as_i64().unwrap(), t["canRevoke"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(may, [(4, true), (3, true), (2, false), (1, false)]);
+    for id in [1, 2] {
+        w.expect(403, "POST", &revoke(id), json!({}), &second).await;
+    }
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_ViewToken WHERE revokedAt IS NOT NULL"),
+        0
+    );
+    w.expect(200, "POST", &revoke(3), json!({}), &second).await;
+    w.expect(200, "POST", &revoke(2), json!({}), &w.owner).await;
+    w.expect(404, "POST", &revoke(3), json!({}), &second).await;
+    w.expect(404, "POST", &revoke(99), json!({}), &second).await;
     for target in [1, 3] {
         let user = format!("/api/system/security/users/{target}");
         w.expect(409, "PATCH", &user, json!({"displayName": "x"}), &second)

@@ -990,6 +990,7 @@ dependencies = [
  "seccompiler",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
