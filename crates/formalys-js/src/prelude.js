@@ -4,6 +4,7 @@
 (function (io, programJson) {
   const { parse, stringify } = JSON;
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const PlainFunction = Function;
   const program = parse(programJson);
   const tables = new Map(program.tables.map((t) => [t.name, t]));
   const LOG_LINES = 100;
@@ -237,7 +238,24 @@
       hookSets.get(table).push(set);
     },
   });
-  const actions = new Map();
+  // A function whose code was not sent with the program is fetched and compiled
+  // when code first asks for it.
+  const PENDING = Symbol('pending');
+  class Actions extends Map {
+    get(name) {
+      const value = super.get(name);
+      if (value !== PENDING) return value;
+      const handler = fetchFunction(name);
+      super.set(name, handler);
+      return handler;
+    }
+    #all() { for (const [name, value] of super.entries()) if (value === PENDING) this.get(name); }
+    values() { this.#all(); return super.values(); }
+    entries() { this.#all(); return super.entries(); }
+    forEach(callback, self) { this.#all(); return super.forEach(callback, self); }
+    [Symbol.iterator]() { return this.entries(); }
+  }
+  const actions = new Actions();
 
   // ---- records and queries ----
   const ALIASES = { sys_createdBy: 'createdBy', sys_createdAt: 'createdAt', sys_modifiedBy: 'modifiedBy', sys_modifiedAt: 'modifiedAt' };
@@ -463,9 +481,10 @@
     loadErrors.push({ kind, name: unit.name, error: `${label} '${unit.name}': ${message}` });
   };
 
-  // Product programs reject unsupported integrations at publication.
+  // Product programs reject unsupported integrations at publication. What is
+  // stored passed it, so a worker that serves requests does not look again.
   function checkSource(unit) {
-    if (!program.authorizeCreate) return;
+    if (!program.checkWords) return;
     const found = io.check(unit.code);
     if (found) throw new ScriptUnsupportedError(`${found} is not available in the isolated script runtime`);
   }
@@ -480,56 +499,77 @@
     }
   }
   const modes = new Map();
+  function compile(f) {
+    const mode = f.mode;
+    const Constructor = mode === 'async' ? AsyncFunction : PlainFunction;
+    checkSource(f);
+    const fn = new Constructor('ctx', 'args', 'kernel', 'services', f.code);
+    let handler = (ctx, args, s) => fn(ctx, args, kernel, s);
+    for (const extension of f.extensions) {
+      if (!extension.code) continue;
+      let extensionFn;
+      try {
+        checkSource(extension);
+        extensionFn = new Constructor('ctx', 'args', 'next', 'kernel', 'services', extension.code);
+      } catch (error) {
+        if (program.authorizeCreate) {
+          fail('functionExtension', extension, 'Function extension', error);
+          throw new ScriptUnsupportedError('Function extension did not compile');
+        }
+        throw error;
+      }
+      const nextHandler = handler;
+      const twice = () => new ValidationError(`Function extension '${extension.name}' called next() more than once`);
+      const once = () => new ValidationError(`Function extension '${extension.name}' must call next() exactly once`);
+      if (mode === 'async') {
+        handler = async (ctx, args, s) => {
+          let calls = 0;
+          const next = async (nextArgs = args) => {
+            if (++calls > 1) throw twice();
+            return await nextHandler(ctx, nextArgs, s);
+          };
+          const result = await extensionFn(ctx, args, next, kernel, s);
+          if (calls !== 1) throw once();
+          return result;
+        };
+      } else {
+        handler = (ctx, args, s) => {
+          let calls = 0;
+          const next = (nextArgs = args) => {
+            if (++calls > 1) throw twice();
+            return nextHandler(ctx, nextArgs, s);
+          };
+          const result = extensionFn(ctx, args, next, kernel, s);
+          if (calls !== 1) throw once();
+          return result;
+        };
+      }
+    }
+    return handler;
+  }
+
+  class ScriptLoadError extends Error {}
+  // Asks the parent past `host`: loading code is not a call of the script.
+  function fetchFunction(name) {
+    io.send(stringify({ t: 'code', name }));
+    const f = parse(io.recv());
+    try {
+      return compile(f);
+    } catch (error) {
+      throw new ScriptLoadError(`Function '${name}': ${error && error.message}`);
+    }
+  }
+
   for (const f of program.functions) {
+    if (f.lazy) {
+      actions.set(f.name, PENDING);
+      modes.set(f.name, f.mode);
+      continue;
+    }
     if (!f.code) continue;
     try {
-      const mode = f.mode;
-      const Constructor = mode === 'async' ? AsyncFunction : Function;
-      checkSource(f);
-      const fn = new Constructor('ctx', 'args', 'kernel', 'services', f.code);
-      let handler = (ctx, args, s) => fn(ctx, args, kernel, s);
-      for (const extension of f.extensions) {
-        if (!extension.code) continue;
-        let extensionFn;
-        try {
-          checkSource(extension);
-          extensionFn = new Constructor('ctx', 'args', 'next', 'kernel', 'services', extension.code);
-        } catch (error) {
-          if (program.authorizeCreate) {
-            fail('functionExtension', extension, 'Function extension', error);
-            throw new ScriptUnsupportedError('Function extension did not compile');
-          }
-          throw error;
-        }
-        const nextHandler = handler;
-        const twice = () => new ValidationError(`Function extension '${extension.name}' called next() more than once`);
-        const once = () => new ValidationError(`Function extension '${extension.name}' must call next() exactly once`);
-        if (mode === 'async') {
-          handler = async (ctx, args, s) => {
-            let calls = 0;
-            const next = async (nextArgs = args) => {
-              if (++calls > 1) throw twice();
-              return await nextHandler(ctx, nextArgs, s);
-            };
-            const result = await extensionFn(ctx, args, next, kernel, s);
-            if (calls !== 1) throw once();
-            return result;
-          };
-        } else {
-          handler = (ctx, args, s) => {
-            let calls = 0;
-            const next = (nextArgs = args) => {
-              if (++calls > 1) throw twice();
-              return nextHandler(ctx, nextArgs, s);
-            };
-            const result = extensionFn(ctx, args, next, kernel, s);
-            if (calls !== 1) throw once();
-            return result;
-          };
-        }
-      }
-      actions.set(f.name, handler);
-      modes.set(f.name, mode);
+      actions.set(f.name, compile(f));
+      modes.set(f.name, f.mode);
     } catch (error) {
       fail('function', f, 'Function', error);
     }

@@ -367,7 +367,7 @@ fn package_bytes(headers: &HeaderMap, body: &[u8]) -> Result<Vec<u8>, ApiError> 
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "too_large",
-            "Package is too large (maximum 20 MB)",
+            "Package is too large (maximum 50 MB)",
         ));
     }
     let content_type = headers
@@ -385,7 +385,7 @@ fn package_bytes(headers: &HeaderMap, body: &[u8]) -> Result<Vec<u8>, ApiError> 
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "too_large",
-            "Package is too large (maximum 20 MB)",
+            "Package is too large (maximum 50 MB)",
         ));
     }
     if bytes.is_empty() {
@@ -447,7 +447,7 @@ async fn import_preview(
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "too_large",
-            "Package is too large (maximum 20 MB)",
+            "Package is too large (maximum 50 MB)",
         ));
     }
     let db_state = state.clone();

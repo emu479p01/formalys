@@ -5,7 +5,7 @@ use crate::auth::recheck::{self, Need, seam};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::js::check::{ScriptChecks, checked, pending};
-use crate::js::worker::PublicationError;
+use crate::js::worker::{OUT_OF_MEMORY, PublicationError, TOO_LARGE};
 use crate::meta::{
     self, ArtifactId, MetaStore, PreviewError, Registry, is_executable_kind, is_security_kind,
     metadata_revision, owner_only_diff, preview_change_set_scoped, same_identity,
@@ -2474,15 +2474,20 @@ fn check_scripts(
     }
     preview.valid = false;
     preview.next_revision = preview.base_revision.clone();
-    preview.diagnostics.extend(
-        errors
-            .iter()
-            .map(|(_, name, message)| meta::SchemaDiagnostic {
+    preview
+        .diagnostics
+        .extend(errors.iter().map(|(kind, name, message)| {
+            meta::SchemaDiagnostic {
                 path: format!("/operations/{name}"),
-                code: "script_refused".into(),
+                code: match kind.as_str() {
+                    TOO_LARGE => "script_too_large",
+                    OUT_OF_MEMORY => "script_out_of_memory",
+                    _ => "script_refused",
+                }
+                .into(),
                 message: message.clone(),
-            }),
-    );
+            }
+        }));
     if errors.is_empty() {
         preview.diagnostics.push(meta::SchemaDiagnostic {
             path: "/".into(),

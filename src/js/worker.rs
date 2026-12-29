@@ -1,11 +1,24 @@
 use crate::{meta::Registry, own_program};
-use formalys_js::{Limits, LoadError, Program, ScriptError, Worker, WorkerCommand};
+use formalys_js::{Limits, LoadError, Prepared, Program, ScriptError, Worker, WorkerCommand};
 use std::{
     ops::{Deref, DerefMut},
     path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
+
+/// Script code of one instance, every app together.
+const MAX_CODE_BYTES: usize = 100 << 20;
+/// The engine's heap without any code, and what each byte of code may add: the
+/// source, its compiled form and the text they arrive in.
+const BASE_MEMORY: usize = 64 << 20;
+const MEMORY_PER_CODE_BYTE: usize = 5;
+/// From this much code that every worker must load, a start takes too long for a
+/// save, so loaded workers are kept ready. About 70 ms for each MiB.
+const SPARE_FROM_BYTES: usize = 1 << 20;
+/// Workers kept ready for one revision. Each serves one request.
+const SPARES: usize = 2;
 
 /// How long a request waits for a free worker before it is refused.
 const SLOT_WAIT: Duration = Duration::from_secs(10);
@@ -100,6 +113,113 @@ fn program(registry: &Registry) -> Result<Program, ScriptError> {
     Ok(program)
 }
 
+/// The written program of one metadata revision and the workers that loaded it
+/// ahead of a request.
+#[derive(Default)]
+pub(crate) struct ScriptCache {
+    program: OnceLock<Result<Option<Arc<Prepared>>, ScriptError>>,
+    spares: Mutex<Vec<Worker>>,
+    filling: AtomicBool,
+}
+
+impl std::fmt::Debug for ScriptCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ScriptCache")
+    }
+}
+
+impl ScriptCache {
+    fn spares(&self) -> std::sync::MutexGuard<'_, Vec<Worker>> {
+        self.spares
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// A worker that has loaded and never served a request.
+    fn take(&self) -> Option<Worker> {
+        loop {
+            let mut worker = self.spares().pop()?;
+            if !worker.has_exited() {
+                return Some(worker);
+            }
+        }
+    }
+
+    /// Loads replacements in the background, while the revision is in use.
+    fn fill(cache: &Arc<Self>, command: WorkerCommand, program: Arc<Prepared>) {
+        if cache.filling.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let cache: Weak<Self> = Arc::downgrade(cache);
+        std::thread::spawn(move || {
+            while cache.upgrade().is_some_and(|c| c.spares().len() < SPARES) {
+                let limits = limits(&program, Budget::Hook);
+                let loaded = Worker::start_prepared(&command, program.clone(), limits);
+                let (Some(cache), Ok((worker, errors))) = (cache.upgrade(), loaded) else {
+                    break;
+                };
+                // A request loads for itself and reports what is wrong.
+                if !errors.is_empty() {
+                    break;
+                }
+                cache.spares().push(worker);
+            }
+            if let Some(cache) = cache.upgrade() {
+                cache.filling.store(false, Ordering::Release);
+            }
+        });
+    }
+}
+
+/// Loading may take longer than a request: the limits follow from the code.
+fn limits(program: &Prepared, budget: Budget) -> Limits {
+    let mib = |bytes: usize| (bytes >> 20) as u64;
+    let load = mib(program.load_bytes());
+    let (cpu_ms, wall_ms) = if budget == Budget::Publication {
+        (10_000 + 400 * load, 30_000 + 1_000 * load)
+    } else {
+        (2_000 + 200 * load, budget.wall_ms() + 300 * load)
+    };
+    Limits {
+        // All code, not only what loads: a request may ask for every function.
+        memory_bytes: BASE_MEMORY + MEMORY_PER_CODE_BYTE * program.code_bytes(),
+        load_cpu_ms: cpu_ms,
+        load_wall_ms: wall_ms,
+        wall_ms: budget.wall_ms(),
+        ..Limits::default()
+    }
+}
+
+fn mib(bytes: usize) -> f64 {
+    bytes as f64 / (1 << 20) as f64
+}
+
+/// Refused before any engine starts, with the present size and the limit.
+fn check_size(bytes: usize) -> Result<(), ScriptError> {
+    if bytes <= MAX_CODE_BYTES {
+        return Ok(());
+    }
+    Err(ScriptError::new(
+        "ScriptSize",
+        format!(
+            "Script code of this instance would be {:.1} MiB; the limit is {} MiB",
+            mib(bytes),
+            MAX_CODE_BYTES >> 20
+        ),
+    ))
+}
+
+fn out_of_memory(bytes: usize, limits: Limits) -> ScriptError {
+    ScriptError::new(
+        "ScriptMemory",
+        format!(
+            "The script engine ran out of memory loading {:.1} MiB of code; its limit is {} MiB of memory",
+            mib(bytes),
+            limits.memory_bytes >> 20
+        ),
+    )
+}
+
 /// What one worker request may hold while it runs. The budget is the wall-clock
 /// limit of that request, and it follows from whether the request holds the
 /// database write lock.
@@ -153,19 +273,18 @@ fn start(
     registry: &Registry,
     budget: Budget,
 ) -> Result<Option<(WorkerLease, Vec<LoadError>)>, ScriptError> {
-    let program = program(registry)?;
-    if !program
-        .scripts
-        .iter()
-        .chain(program.functions.iter().flat_map(|f| f.extensions.iter()))
-        .any(|script| !script.code.is_empty())
-        && !program
-            .functions
-            .iter()
-            .any(|function| !function.code.is_empty())
-    {
+    let cache = registry.script_cache();
+    // The check compiles everything, and its registry is used once.
+    let check = budget == Budget::Publication;
+    let prepare = || prepare(registry, check);
+    let program = if check {
+        prepare()?
+    } else {
+        cache.program.get_or_init(prepare).clone()?
+    };
+    let Some(program) = program else {
         return Ok(None);
-    }
+    };
     let slot = match budget {
         Budget::Publication => Slot::wait(&CHECKS, 1),
         _ => Slot::acquire(budget.is_action()),
@@ -175,17 +294,18 @@ fn start(
         args: vec!["--js-worker".into()],
         time_zone: None,
     };
-    let limits = Limits {
-        wall_ms: budget.wall_ms(),
-        ..Limits::default()
-    };
-    let (worker, errors) = Worker::spawn(&command, &program, limits).map_err(|error| {
-        match error.name.as_str() {
-            // The code itself ran too long while it loaded.
-            "Timeout" => ScriptError::new("Timeout", "Scripts did not finish loading in time"),
-            _ => load_failed(),
+    let keeps = !check && program.load_bytes() >= SPARE_FROM_BYTES;
+    let ready = if keeps { cache.take() } else { None };
+    let (worker, errors) = match ready {
+        Some(mut worker) => {
+            worker.set_wall_ms(budget.wall_ms());
+            (worker, Vec::new())
         }
-    })?;
+        None => spawn(&command, program.clone(), budget)?,
+    };
+    if keeps {
+        ScriptCache::fill(cache, command, program);
+    }
     Ok(Some((
         WorkerLease {
             worker,
@@ -193,6 +313,50 @@ fn start(
         },
         errors,
     )))
+}
+
+fn prepare(registry: &Registry, check: bool) -> Result<Option<Arc<Prepared>>, ScriptError> {
+    let program = program(registry)?;
+    let code: usize = program
+        .scripts
+        .iter()
+        .chain(program.functions.iter().flat_map(|f| f.extensions.iter()))
+        .map(|script| script.code.len())
+        .chain(program.functions.iter().map(|function| function.code.len()))
+        .sum();
+    if code == 0 {
+        return Ok(None);
+    }
+    check_size(code)?;
+    Ok(Some(Arc::new(if check {
+        Prepared::to_check(&program)
+    } else {
+        Prepared::to_serve(&program)
+    })))
+}
+
+fn spawn(
+    command: &WorkerCommand,
+    program: Arc<Prepared>,
+    budget: Budget,
+) -> Result<(Worker, Vec<LoadError>), ScriptError> {
+    let limits = limits(&program, budget);
+    let bytes = program.code_bytes();
+    let (worker, errors) = Worker::start_prepared(command, program, limits).map_err(|error| {
+        match error.name.as_str() {
+            // The code itself ran too long while it loaded.
+            "Timeout" => ScriptError::new("Timeout", "Scripts did not finish loading in time"),
+            _ if error.message.contains("out of memory") || error.message.contains("SIGABRT") => {
+                out_of_memory(bytes, limits)
+            }
+            _ => load_failed(),
+        }
+    })?;
+    // The engine names one script when it cannot hold the program.
+    if errors.iter().any(|e| e.error.contains("out of memory")) {
+        return Err(out_of_memory(bytes, limits));
+    }
+    Ok((worker, errors))
 }
 
 /// Whether these artifacts hold any script code.
@@ -208,6 +372,10 @@ pub(crate) fn has_code(artifacts: &[serde_json::Value]) -> bool {
     })
 }
 
+/// The `kind` of a refusal that no one script is to blame for.
+pub(crate) const TOO_LARGE: &str = "size";
+pub(crate) const OUT_OF_MEMORY: &str = "memory";
+
 /// Why script code cannot be published.
 #[derive(Clone)]
 pub(crate) enum PublicationError {
@@ -220,15 +388,22 @@ pub(crate) enum PublicationError {
 
 /// Refuses a publication whose script code does not load.
 pub(crate) fn validate_publication(registry: &Registry) -> Result<(), PublicationError> {
+    let refused = |kind: &str, error: String| {
+        PublicationError::Refused(vec![LoadError {
+            kind: kind.into(),
+            name: String::new(),
+            error,
+        }])
+    };
     match start(registry, Budget::Publication) {
         Ok(Some((_, errors))) if !errors.is_empty() => Err(PublicationError::Refused(errors)),
         Ok(_) => Ok(()),
-        Err(error) if error.name == "Timeout" => Err(PublicationError::Refused(vec![LoadError {
-            kind: "script".into(),
-            name: String::new(),
-            error: error.message,
-        }])),
-        Err(_) => Err(PublicationError::Unavailable),
+        Err(error) => Err(match error.name.as_str() {
+            "Timeout" => refused("script", error.message),
+            "ScriptSize" => refused(TOO_LARGE, error.message),
+            "ScriptMemory" => refused(OUT_OF_MEMORY, error.message),
+            _ => PublicationError::Unavailable,
+        }),
     }
 }
 
@@ -271,6 +446,26 @@ mod tests {
             super::validate_publication(&registry),
             Err(super::PublicationError::Unavailable)
         ));
+    }
+
+    #[test]
+    fn code_above_the_limit_is_refused_with_its_size_and_the_limit() {
+        let code = format!("/*{}*/", "x".repeat(super::MAX_CODE_BYTES + (1 << 19)));
+        let registry = crate::meta::build_registry(&[
+            serde_json::json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"}]}),
+            serde_json::json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Base",
+                "layer":"DEV","code":code}),
+        ])
+        .unwrap();
+        let Err(super::PublicationError::Refused(errors)) = super::validate_publication(&registry)
+        else {
+            panic!("too much code");
+        };
+        assert_eq!(errors[0].kind, super::TOO_LARGE);
+        assert_eq!(
+            errors[0].error,
+            "Script code of this instance would be 100.5 MiB; the limit is 100 MiB"
+        );
     }
 
     #[test]

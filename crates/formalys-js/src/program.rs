@@ -1,9 +1,10 @@
 //! The executable artifacts of one metadata revision, in Emu's execution order.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const LAYERS: [&str; 5] = ["SYS", "ISV", "LOC", "DEV", "CUS"];
 
@@ -131,6 +132,93 @@ impl Program {
             scripts,
             functions,
         })
+    }
+}
+
+#[derive(Serialize)]
+struct Wire<'a> {
+    #[serde(rename = "authorizeCreate")]
+    authorize_create: bool,
+    #[serde(rename = "checkWords")]
+    check_words: bool,
+    tables: &'a [Value],
+    scripts: &'a [Script],
+    functions: Vec<Value>,
+}
+
+/// A program as workers receive it: written once, sent to every worker of the
+/// same metadata.
+#[derive(Debug)]
+pub struct Prepared {
+    pub(crate) wire: String,
+    /// Functions whose code a worker asks for when it is first used.
+    pub(crate) on_demand: HashMap<String, String>,
+    pub(crate) modes: HashMap<String, Mode>,
+    code_bytes: usize,
+    load_bytes: usize,
+}
+
+impl Prepared {
+    /// Every function is compiled at the start, and a product program is
+    /// refused the words the runtime does not offer: the check of code before
+    /// it is published.
+    pub fn to_check(program: &Program) -> Self {
+        Self::write(program, false)
+    }
+
+    /// For published code, which passed that check. Only scripts are sent at
+    /// the start: they register handlers, so they always load.
+    pub fn to_serve(program: &Program) -> Self {
+        Self::write(program, true)
+    }
+
+    fn write(program: &Program, on_demand: bool) -> Self {
+        let size =
+            |f: &Function| f.code.len() + f.extensions.iter().map(|e| e.code.len()).sum::<usize>();
+        let scripts: usize = program.scripts.iter().map(|s| s.code.len()).sum();
+        let functions: usize = program.functions.iter().map(size).sum();
+        let mut held = HashMap::new();
+        let entries = program
+            .functions
+            .iter()
+            .map(|f| {
+                if on_demand && !f.code.is_empty() {
+                    held.insert(f.name.clone(), json!(f).to_string());
+                    json!({ "name": f.name, "mode": f.mode, "lazy": true })
+                } else {
+                    json!(f)
+                }
+            })
+            .collect();
+        let wire = serde_json::to_string(&Wire {
+            authorize_create: program.authorize_create,
+            check_words: program.authorize_create && !on_demand,
+            tables: &program.tables,
+            scripts: &program.scripts,
+            functions: entries,
+        })
+        .expect("strings, numbers and lists");
+        Self {
+            wire,
+            on_demand: held,
+            modes: program
+                .functions
+                .iter()
+                .map(|f| (f.name.clone(), f.mode))
+                .collect(),
+            code_bytes: scripts + functions,
+            load_bytes: scripts + if on_demand { 0 } else { functions },
+        }
+    }
+
+    /// All script code of the metadata.
+    pub fn code_bytes(&self) -> usize {
+        self.code_bytes
+    }
+
+    /// The code a worker compiles before it can serve a request.
+    pub fn load_bytes(&self) -> usize {
+        self.load_bytes
     }
 }
 
