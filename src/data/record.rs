@@ -38,6 +38,13 @@ impl DataError {
 
 pub type Record = Map<String, Value>;
 
+/// Who names the values of a save. A script may set read-only fields; a client may not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    Client,
+    Script,
+}
+
 /// Whether `table.field` is open.
 pub(crate) type FieldOpen<'a> = dyn Fn(&str, &str) -> bool + 'a;
 
@@ -226,6 +233,7 @@ impl<'a> Engine<'a> {
             &mut record,
             &Value::Object(values.clone()),
             creating,
+            Writer::Client,
         )?;
         if creating {
             default_booleans(&narrow, &mut record);
@@ -243,7 +251,7 @@ impl<'a> Engine<'a> {
     pub fn create(&self, table: &str, body: &Value) -> Result<Record, DataError> {
         self.require_write_tx()?;
         let meta = self.enter(table, DataOp::Create)?;
-        let record = self.prepare_record(meta, body, true)?;
+        let record = self.prepare_record(meta, body, true, Writer::Client)?;
         self.persist_create(meta, record, body)
     }
 
@@ -262,6 +270,25 @@ impl<'a> Engine<'a> {
     }
 
     pub fn update(&self, table: &str, id: i64, body: &Value) -> Result<Record, DataError> {
+        self.update_as(table, id, body, Writer::Client)
+    }
+
+    pub(crate) fn script_update(
+        &self,
+        table: &str,
+        id: i64,
+        body: &Value,
+    ) -> Result<Record, DataError> {
+        self.update_as(table, id, body, Writer::Script)
+    }
+
+    fn update_as(
+        &self,
+        table: &str,
+        id: i64,
+        body: &Value,
+        writer: Writer,
+    ) -> Result<Record, DataError> {
         self.require_write_tx()?;
         let meta = self.enter(table, DataOp::Update)?;
         if self.policy.owner {
@@ -283,7 +310,7 @@ impl<'a> Engine<'a> {
             ));
         }
         let original = record.clone();
-        self.apply_body(meta, &mut record, body, false)?;
+        self.apply_body(meta, &mut record, body, false, writer)?;
         self.apply_reference_rules(meta, &mut record)?;
         self.assert_row_scope(meta, &record)?;
         self.write_update(meta, &mut record, &original)?;
@@ -303,13 +330,13 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn new_record(&self, table: &TableMeta, body: &Value) -> Result<Record, DataError> {
-        self.prepare_record(table, body, true)
+        self.prepare_record(table, body, true, Writer::Client)
     }
 
     pub(crate) fn script_insert(&self, table: &str, body: &Value) -> Result<Record, DataError> {
         self.require_write_tx()?;
         let meta = self.enter(table, DataOp::Create)?;
-        let record = self.prepare_record(meta, body, false)?;
+        let record = self.prepare_record(meta, body, false, Writer::Script)?;
         self.persist_create(meta, record, body)
     }
 
@@ -318,6 +345,7 @@ impl<'a> Engine<'a> {
         table: &TableMeta,
         body: &Value,
         init: bool,
+        writer: Writer,
     ) -> Result<Record, DataError> {
         let mut record = Map::new();
         for field in &table.fields {
@@ -327,7 +355,7 @@ impl<'a> Engine<'a> {
                 record.insert(field.name.clone(), Value::Null);
             }
         }
-        self.apply_body(table, &mut record, body, true)?;
+        self.apply_body(table, &mut record, body, true, writer)?;
         if init {
             self.hooks.init_value(&table.name, &mut record);
             self.script_hooks
@@ -343,6 +371,7 @@ impl<'a> Engine<'a> {
         record: &mut Record,
         body: &Value,
         creating: bool,
+        writer: Writer,
     ) -> Result<(), DataError> {
         let Some(object) = body.as_object() else {
             return Err(DataError::Invalid("Record body must be an object".into()));
@@ -372,7 +401,7 @@ impl<'a> Engine<'a> {
                 }
                 continue;
             }
-            if !field_editable(field, creating) {
+            if writer == Writer::Client && !field_editable(field, creating) {
                 return Err(DataError::Invalid(format!(
                     "{}.{} cannot be edited {}",
                     table.name,
@@ -1107,7 +1136,7 @@ impl<'a> Engine<'a> {
         body: &Value,
         creating: bool,
     ) -> Result<(), DataError> {
-        self.apply_body(table, record, body, creating)
+        self.apply_body(table, record, body, creating, Writer::Client)
     }
     pub(crate) fn apply_reference_rules_public(
         &self,

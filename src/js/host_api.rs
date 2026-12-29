@@ -235,7 +235,7 @@ fn write(
     let original = engine.get(table, id)?;
     values.retain(|key, value| key == "sys_version" || original.get(key) != Some(value));
     engine
-        .update(table, id, &Value::Object(values))
+        .script_update(table, id, &Value::Object(values))
         .map(|record| json!({"values": without_encrypted(metadata, record)}))
 }
 

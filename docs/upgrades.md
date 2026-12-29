@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.9.1](#moving-to-191)
 - [Moving to 1.9.0](#moving-to-190)
 - [Moving to 1.8.0](#moving-to-180)
 - [Moving to 1.7.0](#moving-to-170)
@@ -18,6 +19,13 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.9.1
+
+1.9.1 keeps schema 11 and adds no tables. Update from 1.9.0 in the browser or on the command line; records and settings stay.
+
+- **Read-only fields:** scripts and functions can now set them with `insert()` and `update()`. If a function writes values it gets from its caller, check that it does not pass on a value for a read-only field that people must not choose. 1.9.0 refused such a write. See [Read-only fields](scripts.md#read-only-fields).
+- **Rollback to 1.9.0:** 1.9.0 refuses these writes again, so a save or function that relies on them stops with an error. Records stay as they are.
 
 ## Moving to 1.9.0
 
