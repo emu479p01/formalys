@@ -34,7 +34,23 @@ function valueControl({ type, id, value, enums, enumName, choices, table, name, 
   let control;
   let input;
   let read = () => (String(input.value).trim() === '' ? undefined : input.value);
-  if (type === 'boolean') {
+  if (type === 'yesNo') {
+    // A filter value: a choice, so that "no" is as deliberate as "yes". `multiple` for IN.
+    const multiple = Array.isArray(value);
+    const chosen = [].concat(value ?? '').map(String);
+    const option = (key, text) => el('option', { value: key, text, selected: chosen.includes(key) });
+    input = el('select', { id, className: 'select', multiple }, [
+      multiple ? null : option('', t('ui.work.chooseOption')),
+      option('true', t('ui.work.yes')),
+      option('false', t('ui.work.no')),
+    ]);
+    control = input;
+    read = () => {
+      if (!multiple) return input.value === '' ? undefined : input.value === 'true';
+      const picked = Array.from(input.options).filter((o) => o.selected).map((o) => o.value === 'true');
+      return picked.length ? picked : undefined;
+    };
+  } else if (type === 'boolean') {
     input = el('input', { id, type: 'checkbox', checked: current === true || current === 'true' });
     control = input;
     read = () => input.checked;
@@ -127,12 +143,14 @@ function queryBuilder({ query, tables, enums, idPrefix }) {
     const build = (value) => {
       const field = fieldOf(fieldSelect.value);
       const op = opSelect.value;
-      // A list and a pattern are typed as text.
-      const type = op === 'IN' || op === 'LIKE' ? 'string' : field.type === 'enum' ? 'enum' : field.type;
+      // A list and a pattern are typed as text; yes and no are chosen.
+      const yesNo = field.type === 'boolean' && op !== 'LIKE';
+      const type = yesNo ? 'yesNo' : op === 'IN' || op === 'LIKE' || field.type === 'text' ? 'string' : field.type;
+      const list = yesNo && op === 'IN';
       row.value = valueControl({
-        type: type === 'boolean' ? 'string' : type === 'text' ? 'string' : type,
+        type,
         id,
-        value: Array.isArray(value) ? value.join(', ') : value,
+        value: list ? [].concat(value ?? []) : Array.isArray(value) ? value.join(', ') : value,
         enums,
         enumName: field.enumName,
         table: field.reference?.table,
@@ -141,8 +159,13 @@ function queryBuilder({ query, tables, enums, idPrefix }) {
         testId: 'query-value',
       });
       row.value.input.setAttribute('aria-label', t('ui.work.function.value'));
+      row.label = field.label || field.name;
+      row.error = el('p', { id: `${id}-error`, className: 'field-error', hidden: true });
       clearNode(valueHost);
       valueHost.appendChild(row.value.control);
+      valueHost.appendChild(row.error);
+      const { error } = row;
+      row.value.input.addEventListener('input', () => { error.hidden = true; });
     };
     fieldSelect.addEventListener('change', () => build(''));
     opSelect.addEventListener('change', () => build(''));
@@ -164,11 +187,22 @@ function queryBuilder({ query, tables, enums, idPrefix }) {
         },
       }),
     ]);
+    // `undefined` marks a row that cannot be sent; `null` an empty one.
     row.read = () => {
       const op = opSelect.value;
       let value = row.value.read();
+      const { control, input } = row.value;
+      const typed = value === undefined && control !== input && input.value.trim();
+      row.error.hidden = !typed;
+      row.error.textContent = typed ? t('ui.work.report.paramPickRecord', { label: row.label }) : '';
+      if (typed) {
+        input.focus();
+        return undefined;
+      }
       if (value === undefined) return null;
-      if (op === 'IN') value = String(value).split(',').map((v) => v.trim()).filter(Boolean);
+      if (op === 'IN' && !Array.isArray(value)) {
+        value = String(value).split(',').map((v) => v.trim()).filter(Boolean);
+      }
       return { field: fieldSelect.value, op, value };
     };
     rows.push(row);
@@ -209,7 +243,10 @@ function queryBuilder({ query, tables, enums, idPrefix }) {
       list,
       el('div', { className: 'row-actions' }, [addBtn]),
     ]),
-    read: () => ({ filters: rows.map((row) => row.read()).filter(Boolean) }),
+    read: () => {
+      const filters = rows.map((row) => row.read());
+      return filters.includes(undefined) ? null : { filters: filters.filter(Boolean) };
+    },
   };
 }
 
@@ -309,7 +346,11 @@ export function createFunctionInputs({ contract, tables = [], enums = [], record
       first.input.focus();
       return null;
     }
-    if (query) body.query = query.read();
+    if (query) {
+      const chosen = query.read();
+      if (!chosen) return null;
+      body.query = chosen;
+    }
     return body;
   };
 

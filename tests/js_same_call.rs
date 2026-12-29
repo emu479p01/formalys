@@ -289,3 +289,54 @@ return { amount: line.get('amount'), nested: ctx.select('SALES_Order').orderBy('
     let next = ok(&call(&app, &owner, "SALES_Mark", json!({})).await);
     assert_eq!((&next["amount"], &next["nested"]), (&json!(0), &json!(0)));
 }
+
+const GONE: &str = "This record was rolled back. Load it again before changing it.";
+
+/// Runs `code` in a function; `refused(record)` gives the message of an update.
+async fn run_code(label: &str, code: &str) -> (axum::Router, String, Dir, Value) {
+    let code = format!(
+        "const refused = (r) => {{ try {{ r.set('note', 'stale').update(); }} catch (e) {{ return e.message; }} return null; }};
+const rows = () => ctx.select('SALES_Order').orderBy('id').toArray().map((r) => [r.get('title'), r.get('note'), r.get('total')]);
+const fail = () => {{ throw new Error('no'); }};
+{code}"
+    );
+    let (dir, app, owner) = site(label, "", &[("SALES_Try", "transactional", &code)]).await;
+    let value = ok(&call(&app, &owner, "SALES_Try", json!({})).await);
+    (app, owner, dir, value)
+}
+
+#[tokio::test]
+async fn an_object_of_a_rolled_back_insert_never_writes_to_another_row() {
+    let code = "let a, seen;
+try { ctx.tts(() => { a = ctx.newRecord('SALES_Order', { title: 'a' }).insert(); seen = ctx.find('SALES_Order', a.id); fail(); }); } catch (e) {}
+const b = ctx.newRecord('SALES_Order', { title: 'b' }).insert();
+const messages = [refused(a), refused(seen)];
+return { same: seen.id === b.id, messages, rows: rows() };";
+    let (.., got) = run_code("rolled-back-insert", code).await;
+    assert_eq!(got["same"], true, "the next insert takes the id again");
+    assert_eq!(got["messages"], json!([GONE, GONE]));
+    assert_eq!(got["rows"], json!([["b", null, 0]]));
+}
+
+#[tokio::test]
+async fn a_rolled_back_update_leaves_the_object_at_the_version_of_its_load() {
+    let code = "const o = ctx.newRecord('SALES_Order', { title: 'o' }).insert();
+let inner;
+ctx.tts(() => {
+  o.set('total', 1).update();
+  try { ctx.tts(() => { o.set('total', 2).update(); inner = ctx.find('SALES_Order', o.id); fail(); }); } catch (e) {}
+  ctx.find('SALES_Order', o.id).set('title', 'x').update();
+});
+const late = refused(inner);
+o.set('total', 5).update();
+try { ctx.tts(() => { o.set('total', 9).update(); fail(); }); } catch (e) {}
+o.set('note', 'kept').update();
+const copy = ctx.find('SALES_Order', o.id);
+try { ctx.tts(() => { copy.delete(); fail(); }); } catch (e) {}
+copy.set('note', 'last').update();
+return { late, rows: rows() };";
+    let (.., got) = run_code("rolled-back-update", code).await;
+    assert_eq!(got["late"], GONE);
+    // What the script set stays in its object and is written by its next update.
+    assert_eq!(got["rows"], json!([["x", "last", 9]]));
+}

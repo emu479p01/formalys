@@ -283,8 +283,36 @@
   let records = new Map(); // handle -> record of the running request
   let handles = 0;
 
+  // ---- what a rollback takes back ----
+  // A script's object outlives the transaction level it was used in. It must not
+  // write to another row that got its id, or on top of a version that was rolled back.
+  // (A rolled back insert frees its id for the next one.)
+  const GONE = 'This record was rolled back. Load it again before changing it.';
+  let clock = 0; // orders loads against rollbacks and deletes
+  let levels = []; // open `tts` and write levels
+  const stale = new Map(); // row -> [after, upTo] pairs of load times that no longer fit it
+  const rowKey = (table, id) => `${table.name}:${id}`;
+  const openLevel = () => levels.push({ start: clock, saved: new Map(), wrote: new Set() });
+  function spoil(key, after) {
+    if (!stale.has(key)) stale.set(key, []);
+    stale.get(key).push([after, ++clock]);
+  }
+  function closeLevel(failed) {
+    const level = levels.pop();
+    const parent = levels[levels.length - 1];
+    if (failed) {
+      for (const key of level.wrote) spoil(key, level.start);
+      for (const [record, state] of level.saved) record.restore(state);
+    } else if (parent) {
+      for (const [record, state] of level.saved) if (!parent.saved.has(record)) parent.saved.set(record, state);
+      for (const key of level.wrote) parent.wrote.add(key);
+    }
+  }
+
   class Record {
     #ctx;
+    #loaded = 0;
+    #dead = false; // inserted in a level that was rolled back
     #values = new Map();
     #changed = new Set(); // fields set by script since the last load or save
     #handle = null;
@@ -329,18 +357,58 @@
         this.#handle = ++handles;
         records.set(this.#handle, this);
       }
+      const id = this.id;
+      if (op !== 'insert' && (this.#dead || (id !== null
+          && stale.get(rowKey(this.table, id))?.some(([after, upTo]) => this.#loaded > after && this.#loaded <= upTo)))) {
+        throw new ValidationError(GONE);
+      }
       const request = { table: this.table.name, handle: this.#handle, values: this.dump() };
       if (op === 'update') request.changed = [...this.#changed];
-      this.load(host(op, request).values);
-      this.#changed.clear();
+      openLevel();
+      levels[levels.length - 1].saved.set(this, {
+        values: new Map(this.#values),
+        changed: new Set(this.#changed),
+        loaded: this.#loaded,
+        dead: this.#dead || op === 'insert',
+      });
+      let done = false;
+      try {
+        const reply = host(op, request);
+        if (op !== 'delete') {
+          this.load(reply.values);
+          this.#changed.clear();
+          this.#dead = false;
+          levels[levels.length - 1].wrote.add(rowKey(this.table, this.id));
+        }
+        done = true;
+      } finally {
+        closeLevel(!done);
+      }
       return this;
+    }
+    // Internal: back to the state before the first write of a rolled back level.
+    // What the script set after its last write stays.
+    restore(state) {
+      const later = [...this.#changed].map((name) => [name, this.#values.get(name)]);
+      this.#values = new Map(state.values);
+      this.#changed = new Set(state.changed);
+      for (const [name, value] of later) {
+        this.#values.set(name, value);
+        this.#changed.add(name);
+      }
+      this.#loaded = state.loaded;
+      this.#dead = state.dead;
     }
     // Internal: exchange stored values with the parent.
     dump() {
       for (const [name, value] of this.#values) assertStorable(this.table, name, value);
       return Object.fromEntries(this.#values);
     }
-    load(values) { for (const [k, v] of Object.entries(values)) this.#values.set(k, v); return this; }
+    load(values) {
+      for (const [k, v] of Object.entries(values)) this.#values.set(k, v);
+      this.#loaded = ++clock;
+      return this;
+    }
     adopt(handle) { this.#handle = handle; records.set(handle, this); }
   }
 
@@ -421,15 +489,22 @@
     }
     tts(fn) {
       host('tts.begin', {});
+      openLevel();
       let result;
+      let done = false;
       try {
-        result = fn();
-        assertSynchronous(result, 'Transaction');
-      } catch (error) {
-        host('tts.rollback', {});
-        throw error;
+        try {
+          result = fn();
+          assertSynchronous(result, 'Transaction');
+        } catch (error) {
+          host('tts.rollback', {});
+          throw error;
+        }
+        host('tts.commit', {});
+        done = true;
+      } finally {
+        closeLevel(!done);
       }
-      host('tts.commit', {});
       return result;
     }
   }
@@ -662,6 +737,8 @@
     request = { user: frame.user, closed: false, late: null };
     outcome = null;
     records = new Map();
+    levels = [];
+    stale.clear();
     thrown.clear();
     const ok = (value) => { outcome = { t: 'done', ok: true, value }; };
     const no = (error) => { outcome = { t: 'done', ok: false, error: encodeError(error) }; };

@@ -140,7 +140,16 @@ impl Action {
     pub(crate) fn describe(self, db: &Connection) -> ApiResult<Value> {
         let registry = live_registry(&self.state_dir, db).map_err(|_| ApiError::internal())?;
         self.authorize(db, &registry)?;
-        params::contract(&registry, &self.name)
+        // A person reads it in their language; a program gets the stored texts.
+        let locale: Option<String> = match self.credential {
+            Credential::Session(_) => Some(db.query_row(
+                "SELECT locale FROM FW_Account WHERE id = ?1",
+                [self.caller.account_id],
+                |row| row.get(0),
+            )?),
+            Credential::FunctionToken(_) => None,
+        };
+        params::contract(&registry, &self.name, locale.as_deref())
     }
 
     fn authorize(&self, db: &Connection, registry: &Registry) -> ApiResult<bool> {
