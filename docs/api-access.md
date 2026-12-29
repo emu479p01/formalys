@@ -62,7 +62,7 @@ A function with a query also takes `{"query": {"filters": [{"field": "status", "
 | `200` | The function ran. The body is what it returned |
 | `401` | Token missing, wrong, expired or revoked |
 | `404` | The token or its account may not run this function, or it does not exist |
-| `422` | A value was refused, or the function refused the work. `error` says why, and nothing was saved |
+| `422` | A value was refused, or the function refused the work. `error` says why. A transactional function saved nothing; an async function keeps the transactions it had finished |
 | `429` | Too many calls. Wait for the seconds in `Retry-After` |
 
 - **Limits:** one call at a time and 120 calls a minute for each token.

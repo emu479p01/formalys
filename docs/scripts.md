@@ -57,9 +57,9 @@ for (const order of ctx.selectQuery(args.query).orderBy('id')) {
 }
 ```
 
-Operators are `=`, `!=`, `>`, `>=`, `<`, `<=`, `LIKE` and `IN`. Table rights and row scope apply as in `ctx.select`.
+Operators are `=`, `!=`, `>`, `>=`, `<`, `<=`, `LIKE` and `IN`. A locked filter always applies; filters of the caller come on top of it and can only narrow the result. Table rights and row scope apply as in `ctx.select`.
 
-**What the server refuses:** a missing required value, a wrong type, an unknown enum value, a record the caller cannot read, a changed locked filter and, as soon as a function declares one of the three settings, any argument it does not know. A function that declares none gets its arguments unchecked, as before.
+**What the server refuses:** a missing required value, a wrong type, an unknown enum value, a record the caller cannot read and, as soon as a function declares one of the three settings, any argument it does not know. A function that declares none gets its arguments unchecked, as before.
 
 A value that passed these checks is still input from a person or program. Whether this order may be rejected now is a rule your function must check.
 
@@ -88,7 +88,8 @@ A handler gets `e.table`, `e.event`, `e.record`, `e.ctx` and `e.cancel`. Values 
 `kernel.hooks.register(table, { initValue, validateWrite, validateDelete })` adds three hooks: `initValue(record, ctx)` fills a new record, and the other two refuse a save or a deletion when they return `false`.
 
 - Handlers and hooks must be synchronous.
-- Everything a save or function call causes is one transaction and shares one `ctx`. A value you set on it, such as `ctx.skipCheck = true`, is seen by the handlers of that call and is gone in the next.
+- A save, or a call of a transactional function, is one transaction together with everything it causes. An async function commits each `ctx.tts` on its own: what it committed stays when it fails later.
+- Everything a save or function call causes shares one `ctx`. A value you set on it, such as `ctx.skipCheck = true`, is seen by the handlers of that call and is gone in the next.
 - A function may go on with a record that a handler of the same call changed: `update()` writes only the fields the function set. A change made by somebody else is still refused as a conflict.
 - `kernel.events.on` inside a function lasts for the rest of that call. A rule that must always apply belongs in a script.
 

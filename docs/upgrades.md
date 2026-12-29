@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.10.0](#moving-to-1100)
 - [Moving to 1.9.1](#moving-to-191)
 - [Moving to 1.9.0](#moving-to-190)
 - [Moving to 1.8.0](#moving-to-180)
@@ -19,6 +20,18 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.10.0
+
+1.10.0 keeps schema 11 and adds two tables for function tokens. Update from 1.9.1 in the browser or on the command line; records and settings stay.
+
+- **Function buttons on forms** now send `recordId` and `id` of the open record and ask for a confirmation. Before, the button opened the function's own page and sent nothing. A function that already reads `args.recordId` needs no change.
+- **Functions without parameters** get their arguments unchecked, as before. Once a function declares a parameter, a record table or a query, the server refuses arguments it does not know.
+- **Who may change them:** the parameters, record table and query of a function count as code. Changing more than labels and help texts needs a Master Admin.
+- **Scripts:** one `ctx` serves a whole save or function call. Code that set a value on `ctx` in one handler and relied on another handler not seeing it needs a change. `update()` in a function writes only the fields it set.
+- **Rollback to 1.9.1:** first take `parameters`, `recordTable` and `query` out of every function, in the Designer or with a package. 1.9.1 does not know them, and with one such function left **no application of the instance opens**. Your records stay as they are, and updating to 1.10.0 again opens the applications. Function tokens do not work in 1.9.1.
+- **Packages:** 1.9.1 refuses a package with these settings. Update the receiving instance first.
+@@76@@
 
 ## Moving to 1.9.1
 
