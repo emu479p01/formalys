@@ -18,8 +18,37 @@ const MAX_NAME: usize = 120;
 const MAX_VIEWS: usize = 100;
 const MAX_LIVE_TOKENS: i64 = 500;
 
-fn hash(secret: &str) -> [u8; 32] {
+pub(crate) fn hash(secret: &str) -> [u8; 32] {
     Sha256::digest(secret.as_bytes()).into()
+}
+
+/// A new secret: the prefix and 32 random bytes.
+pub(crate) fn new_secret(prefix: &str) -> ApiResult<String> {
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|_| ApiError::internal())?;
+    Ok(format!("{prefix}{}", URL_SAFE_NO_PAD.encode(random)))
+}
+
+/// Unix time of the chosen expiry. `None` means the token does not expire.
+pub(crate) fn expiry(tx: &Connection, chosen: Option<&str>) -> ApiResult<Option<i64>> {
+    let Some(text) = chosen.filter(|at| !at.is_empty()) else {
+        return Ok(None);
+    };
+    // A leading digit keeps SQLite's words such as `now` out.
+    let parsed: Option<i64> = text
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then(|| {
+            tx.query_row(
+                "SELECT unixepoch(?1) WHERE unixepoch(?1) > unixepoch()",
+                [text],
+                |row| row.get(0),
+            )
+            .optional()
+        })
+        .transpose()?
+        .flatten();
+    let at = parsed.ok_or_else(|| unprocessable("Token expiry must be a valid future date"))?;
+    Ok(Some(at))
 }
 
 /// The token a request presented.
@@ -68,7 +97,7 @@ pub(super) fn find(db: &Connection, presented: &Presented) -> rusqlite::Result<O
 }
 
 /// Owner routes look at ownership again inside the transaction they use.
-fn require_owner(tx: &Transaction<'_>, caller: &Caller) -> ApiResult<()> {
+pub(crate) fn require_owner(tx: &Transaction<'_>, caller: &Caller) -> ApiResult<()> {
     let owner = caller.is_owner
         && crate::access::account_enabled(tx, caller.account_id)
         && crate::auth::store::is_owner(tx, caller.account_id)?;
@@ -79,7 +108,7 @@ fn require_owner(tx: &Transaction<'_>, caller: &Caller) -> ApiResult<()> {
     }
 }
 
-fn unprocessable(message: impl Into<String>) -> ApiError {
+pub(crate) fn unprocessable(message: impl Into<String>) -> ApiError {
     super::OutputError::Data(DataError::Invalid(message.into())).into()
 }
 
@@ -97,7 +126,7 @@ fn audit(tx: &Transaction<'_>, caller: &Caller, operation: &str) -> ApiResult<()
 
 const ISO: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', {}, 'unixepoch')";
 
-fn iso(column: &str) -> String {
+pub(crate) fn iso(column: &str) -> String {
     ISO.replace("{}", column)
 }
 
@@ -187,25 +216,7 @@ pub(crate) fn create(
     if let Some(unknown) = views.iter().find(|view| registry.view(view).is_none()) {
         return Err(unprocessable(format!("Unknown view '{unknown}'")));
     }
-    let expires: Option<i64> = match request.expires_at.as_deref().filter(|at| !at.is_empty()) {
-        None => None,
-        Some(text) => {
-            // A leading digit keeps SQLite's words such as `now` out.
-            let parsed: Option<i64> = text
-                .starts_with(|c: char| c.is_ascii_digit())
-                .then(|| {
-                    tx.query_row(
-                        "SELECT unixepoch(?1) WHERE unixepoch(?1) > unixepoch()",
-                        [text],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                })
-                .transpose()?
-                .flatten();
-            Some(parsed.ok_or_else(|| unprocessable("Token expiry must be a valid future date"))?)
-        }
-    };
+    let expires = expiry(&tx, request.expires_at.as_deref())?;
     let live: i64 = tx.query_row(
         "SELECT count(*) FROM FW_ViewToken WHERE revokedAt IS NULL",
         [],
@@ -214,9 +225,7 @@ pub(crate) fn create(
     if live >= MAX_LIVE_TOKENS {
         return Err(unprocessable("Too many view tokens. Revoke one first"));
     }
-    let mut random = [0u8; 32];
-    getrandom::fill(&mut random).map_err(|_| ApiError::internal())?;
-    let secret = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(random));
+    let secret = new_secret(PREFIX)?;
     tx.execute(
         "INSERT INTO FW_ViewToken(name, tokenHash, account_id, createdBy, expiresAt)
          VALUES(?1, ?2, ?3, ?4, ?5)",

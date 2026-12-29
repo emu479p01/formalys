@@ -33,7 +33,7 @@ A function can say what it needs. The form button, the function page and program
 |---|---|
 | `parameters` | Values the caller gives: `name`, `label`, `help`, `type`, `required`, `default`. Types: `string`, `text`, `int`, `real`, `boolean`, `date`, `datetime`, `enum` (with `enumName`) and `reference` (with `table`) |
 | `recordTable` | The function works on one record of this table. `recordId` is then required |
-| `query` | A `table` and `filters` (`field`, `op`, `value`) that choose records. People can change the filters before they run the function, except those with `locked: true` |
+| `query` | A `table` and `filters` (`field`, `op`, `value`) that choose records. People can change the filters before they run the function, except those with `locked: true`. A filter without a value only offers its field |
 
 ```json
 {

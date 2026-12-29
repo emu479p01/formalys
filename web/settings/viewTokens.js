@@ -1,5 +1,6 @@
 /**
- * System Settings -> View Tokens (/settings/view-tokens, Master Admin only).
+ * System Settings -> View Tokens (/settings/view-tokens, Master Admin only), and the section
+ * that functionTokens.js builds from the same parts.
  * Uses GET and POST /api/system/view-tokens and POST /api/system/view-tokens/{id}/revoke.
  * The secret of a new token lives only in the dialog that shows it: never in state, the
  * URL, browser storage, the console or a later request.
@@ -11,15 +12,8 @@ import { api, ApiError } from '../core/api.js';
 import { runWithReauth } from './reauth.js';
 import { formatDateLocale } from '../work/format.js';
 
-const MAX_VIEWS = 100;
+const MAX_CHOSEN = 100;
 const DAY_MS = 86400000;
-const URL_TOKENS = '/api/system/view-tokens';
-const STATUS_KEYS = {
-  active: 'ui.settings.viewTokens.active',
-  expired: 'ui.settings.viewTokens.expired',
-  revoked: 'ui.settings.viewTokens.revoked',
-};
-
 export function tokenStatus(token, now = Date.now()) {
   if (token?.revokedAt) return 'revoked';
   if (token?.enabled === false || (token?.expiresAt && Date.parse(token.expiresAt) <= now)) {
@@ -58,11 +52,38 @@ function formatDate(iso, emptyKey) {
 
 const errorText = (err) => (err instanceof ApiError ? err.message : String(err));
 
-export function mountViewTokensSection(container, { state, notify }) {
+/**
+ * What this section names. `words` gives the text key, `items` what a token can name
+ * (from `state.meta` or from the last list answer), `extra` one more field of a new token.
+ */
+const VIEW_TOKENS = {
+  url: '/api/system/view-tokens',
+  slug: 'view-tokens',
+  titleKey: 'ui.settings.tabViewTokens',
+  item: 'view',
+  field: 'views',
+  words: (name) => `ui.settings.viewTokens.${name}`,
+  columns: ['colViews'],
+  items: ({ state }) => {
+    const apps = Array.isArray(state.meta?.apps) ? state.meta.apps : [];
+    return (Array.isArray(state.meta?.views) ? state.meta.views : []).map((view) => ({
+      name: view.name,
+      label: view.label || view.name,
+      app: view.app ? apps.find((a) => a.name === view.app)?.label || view.app : '',
+    }));
+  },
+};
+
+export function mountViewTokensSection(container, context) {
+  return mountTokenSection(VIEW_TOKENS, container, context);
+}
+
+export function mountTokenSection(kind, container, { state, notify }) {
+  const key = kind.words;
   if (!state.user?.isMasterAdmin) {
     container.appendChild(
       el('section', { className: 'card', 'data-testid': 'tokens-owner-only' }, [
-        renderBanner({ type: 'info', text: t('ui.settings.viewTokens.ownerOnly') }),
+        renderBanner({ type: 'info', text: t(key('ownerOnly')) }),
       ]),
     );
     return () => {};
@@ -78,10 +99,11 @@ export function mountViewTokensSection(container, { state, notify }) {
   const left = new AbortController();
   const dialogs = new Set();
   const email = state.user.email || '';
-  const views = Array.isArray(state.meta?.views) ? state.meta.views : [];
-  const apps = Array.isArray(state.meta?.apps) ? state.meta.apps : [];
-  const viewLabel = (name) => views.find((v) => v.name === name)?.label || name;
-  const appLabel = (name) => apps.find((a) => a.name === name)?.label || name || '';
+  // The last list answer; a new token may need what it names.
+  let listed = null;
+  const items = () => kind.items({ state, listed });
+  const itemLabel = (name) => items().find((v) => v.name === name)?.label || name;
+  const createButton = button(key('create'), 'btn-token-create', () => openCreate(), 'btn btn-primary btn-sm', { disabled: Boolean(kind.waits) });
 
   const noticeHost = el('div');
   const listHost = el('div');
@@ -118,8 +140,10 @@ export function mountViewTokensSection(container, { state, notify }) {
     clearNode(listHost);
     listHost.appendChild(el('p', { className: 'muted-text', 'data-testid': 'tokens-loading', text: t('ui.common.loading') }));
     try {
-      const res = await api.get(URL_TOKENS);
+      const res = await api.get(kind.url);
       if (cancelled || request !== listRequest) return;
+      listed = res;
+      createButton.disabled = false;
       renderList(Array.isArray(res?.data) ? res.data : []);
     } catch (err) {
       if (cancelled || request !== listRequest) return;
@@ -137,26 +161,31 @@ export function mountViewTokensSection(container, { state, notify }) {
   function renderList(tokens) {
     clearNode(listHost);
     if (tokens.length === 0) {
-      listHost.appendChild(el('p', { className: 'muted-text', 'data-testid': 'tokens-empty', text: t('ui.settings.viewTokens.empty') }));
+      listHost.appendChild(el('p', { className: 'muted-text', 'data-testid': 'tokens-empty', text: t(key('empty')) }));
       return;
     }
-    const columns = ['colName', 'colViews', 'colCreatedBy', 'colCreated', 'colLastUsed', 'colExpiry', 'colStatus', 'colActions']
-      .map((key) => t(`ui.settings.viewTokens.${key}`));
+    const columns = ['colName', ...kind.columns, 'colCreatedBy', 'colCreated', 'colLastUsed', 'colExpiry', 'colStatus', 'colActions']
+      .map((name) => t(key(name)));
     const rows = tokens.map((token) => {
       const status = tokenStatus(token);
-      const cell = (index, children) => el('td', { 'data-label': columns[index] }, children);
-      return el('tr', { 'data-testid': `token-row-${token.id}` }, [
-        cell(0, el('div', { text: token.name })),
-        cell(1, el('div', { text: (token.views ?? []).map(viewLabel).join(', ') })),
-        cell(2, el('div', { text: token.createdBy || '—' })),
-        cell(3, el('div', { text: formatDate(token.createdAt, 'ui.settings.viewTokens.never') })),
-        cell(4, el('div', { text: formatDate(token.lastUsedAt, 'ui.settings.viewTokens.never') })),
-        cell(5, el('div', { text: formatDate(token.expiresAt, 'ui.settings.viewTokens.noExpiry') })),
-        cell(6, el('span', { className: 'status-pill', text: t(STATUS_KEYS[status]) })),
-        cell(7, status === 'revoked' || token.canRevoke === false ? '—' : el('div', { className: 'row-actions' }, [
-          button('ui.settings.viewTokens.revoke', `btn-token-revoke-${token.id}`, () => void revoke(token), 'btn btn-danger btn-sm btn-xs'),
-        ])),
-      ]);
+      const values = [
+        token.name,
+        (token[kind.field] ?? []).map(itemLabel).join(', '),
+        ...(kind.cells?.(token) ?? []),
+        token.createdBy || '—',
+        formatDate(token.createdAt, key('never')),
+        formatDate(token.lastUsedAt, key('never')),
+        formatDate(token.expiresAt, key('noExpiry')),
+      ];
+      const cells = [
+        ...values.map((text) => el('div', { text })),
+        el('span', { className: 'status-pill', text: t(key(status)) }),
+        status === 'revoked' || token.canRevoke === false ? '—' : el('div', { className: 'row-actions' }, [
+          button(key('revoke'), `btn-token-revoke-${token.id}`, () => void revoke(token), 'btn btn-danger btn-sm btn-xs'),
+        ]),
+      ];
+      return el('tr', { 'data-testid': `token-row-${token.id}` },
+        cells.map((children, index) => el('td', { 'data-label': columns[index] }, children)));
     });
     listHost.appendChild(el('div', { className: 'table-scroll' }, [
       el('table', { className: 'data-table responsive-table', 'data-testid': 'tokens-table' }, [
@@ -171,9 +200,9 @@ export function mountViewTokensSection(container, { state, notify }) {
     revoking = true;
     try {
       const ok = await confirmDialog({
-        title: t('ui.settings.viewTokens.revokeTitle'),
-        message: t('ui.settings.viewTokens.revokeMessage', { name: token.name }),
-        confirmLabel: t('ui.settings.viewTokens.revoke'),
+        title: t(key('revokeTitle')),
+        message: t(key('revokeMessage'), { name: token.name }),
+        confirmLabel: t(key('revoke')),
         cancelLabel: t('ui.common.cancel'),
         danger: true,
       });
@@ -181,16 +210,16 @@ export function mountViewTokensSection(container, { state, notify }) {
       setNotice('info', '');
       await runWithReauth(
         email,
-        () => api.post(`${URL_TOKENS}/${encodeURIComponent(token.id)}/revoke`, {}),
+        () => api.post(`${kind.url}/${encodeURIComponent(token.id)}/revoke`, {}),
         { signal: left.signal },
       );
       if (cancelled) return;
-      notify?.('success', t('ui.settings.viewTokens.revokedDone', { name: token.name }));
+      notify?.('success', t(key('revokedDone'), { name: token.name }));
       await load();
     } catch (err) {
       if (cancelled) return;
       if (err instanceof ApiError && err.status === 404) {
-        setNotice('info', t('ui.settings.viewTokens.alreadyRevoked', { name: token.name }));
+        setNotice('info', t(key('alreadyRevoked'), { name: token.name }));
         await load();
       } else {
         setNotice('error', errorText(err));
@@ -207,7 +236,7 @@ export function mountViewTokensSection(container, { state, notify }) {
       id: 'token-name', className: 'input', maxlength: '120', autocomplete: 'off', 'data-testid': 'token-name',
     });
     const search = el('input', {
-      id: 'token-view-search', type: 'search', className: 'input', autocomplete: 'off', 'data-testid': 'token-view-search',
+      id: `token-${kind.item}-search`, type: 'search', className: 'input', autocomplete: 'off', 'data-testid': `token-${kind.item}-search`,
       onInput: () => renderChoices(),
     });
     const count = el('span', { className: 'muted-text', 'aria-live': 'polite' });
@@ -215,34 +244,35 @@ export function mountViewTokensSection(container, { state, notify }) {
 
     function renderChoices() {
       clearNode(choices);
-      count.textContent = t('ui.settings.viewTokens.selected', { count: chosen.size, max: MAX_VIEWS });
+      count.textContent = t(key('selected'), { count: chosen.size, max: MAX_CHOSEN });
       const query = search.value.trim().toLocaleLowerCase();
-      const shown = views.filter((v) => `${v.label || ''} ${v.name} ${appLabel(v.app)}`.toLocaleLowerCase().includes(query));
+      const all = items();
+      const shown = all.filter((v) => `${v.label} ${v.name} ${v.app ?? ''}`.toLocaleLowerCase().includes(query));
       if (shown.length === 0) {
-        choices.appendChild(el('li', { className: 'muted-text', text: t(views.length ? 'ui.settings.viewTokens.noMatch' : 'ui.settings.viewTokens.noViews') }));
+        choices.appendChild(el('li', { className: 'muted-text', text: t(key(all.length ? 'noMatch' : 'noItems')) }));
         return;
       }
       for (const view of shown) {
-        const id = `token-view-${view.name}`;
+        const id = `token-${kind.item}-${view.name}`;
         const box = el('input', {
           id,
           type: 'checkbox',
           checked: chosen.has(view.name),
-          disabled: !chosen.has(view.name) && chosen.size >= MAX_VIEWS,
+          disabled: !chosen.has(view.name) && chosen.size >= MAX_CHOSEN,
           'data-testid': id,
           onChange: () => {
             if (box.checked) chosen.add(view.name);
             else chosen.delete(view.name);
             // Redraw only at the limit: otherwise the box keeps the focus.
-            if (chosen.size >= MAX_VIEWS - 1) renderChoices();
-            else count.textContent = t('ui.settings.viewTokens.selected', { count: chosen.size, max: MAX_VIEWS });
+            if (chosen.size >= MAX_CHOSEN - 1) renderChoices();
+            else count.textContent = t(key('selected'), { count: chosen.size, max: MAX_CHOSEN });
           },
         });
         choices.appendChild(el('li', null, el('label', { className: 'checkbox-row', for: id }, [
           box,
           el('span', null, [
-            view.label || view.name,
-            view.app ? el('span', { className: 'muted-text', text: ` · ${appLabel(view.app)}` }) : null,
+            view.label,
+            view.app ? el('span', { className: 'muted-text', text: ` · ${view.app}` }) : null,
           ]),
         ])));
       }
@@ -252,11 +282,11 @@ export function mountViewTokensSection(container, { state, notify }) {
       id: 'token-date', type: 'date', className: 'input', min: localDay(Date.now()), 'data-testid': 'token-date',
     });
     const dateField = el('div', { className: 'field', hidden: true }, [
-      el('label', { for: 'token-date', text: t('ui.settings.viewTokens.date') }),
+      el('label', { for: 'token-date', text: t(key('date')) }),
       dateInput,
     ]);
     const noExpiry = el('div', { hidden: true, 'data-testid': 'token-no-expiry-warning' }, [
-      renderBanner({ type: 'warning', text: t('ui.settings.viewTokens.noExpiryWarning') }),
+      renderBanner({ type: 'warning', text: t(key('noExpiryWarning')) }),
     ]);
     const expiry = el('select', {
       id: 'token-expiry', className: 'select', 'data-testid': 'token-expiry',
@@ -265,11 +295,13 @@ export function mountViewTokensSection(container, { state, notify }) {
         noExpiry.hidden = expiry.value !== 'none';
       },
     }, [
-      ...['30', '90', '365'].map((days) => el('option', { value: days, text: t('ui.settings.viewTokens.days', { days }) })),
-      el('option', { value: 'date', text: t('ui.settings.viewTokens.onDate') }),
-      el('option', { value: 'none', text: t('ui.settings.viewTokens.noExpiry') }),
+      ...['30', '90', '365'].map((days) => el('option', { value: days, text: t(key('days'), { days }) })),
+      el('option', { value: 'date', text: t(key('onDate')) }),
+      el('option', { value: 'none', text: t(key('noExpiry')) }),
     ]);
     expiry.value = '90';
+
+    const extra = kind.extra?.(listed);
 
     const fail = (text) => {
       clearNode(errHost);
@@ -278,7 +310,7 @@ export function mountViewTokensSection(container, { state, notify }) {
     };
 
     let close = () => {};
-    const submit = button('ui.settings.viewTokens.createSubmit', 'btn-token-submit', () => void send(), 'btn btn-primary');
+    const submit = button(key('createSubmit'), 'btn-token-submit', () => void send(), 'btn btn-primary');
     const cancel = button('ui.common.cancel', 'btn-token-cancel', () => close('cancel'));
 
     async function send() {
@@ -286,18 +318,23 @@ export function mountViewTokensSection(container, { state, notify }) {
       clearNode(errHost);
       const expiresAt = expiryValue(expiry.value, dateInput.value);
       if (expiresAt === undefined) {
-        fail(t('ui.settings.viewTokens.dateInvalid'));
+        fail(t(key('dateInvalid')));
+        return;
+      }
+      const missing = extra?.missing();
+      if (missing) {
+        fail(missing);
         return;
       }
       creating = true;
       submit.disabled = true;
       cancel.disabled = true;
-      const body = { name: nameInput.value, views: [...chosen], expiresAt };
+      const body = { name: nameInput.value, [kind.field]: [...chosen], ...extra?.body(), expiresAt };
       try {
         const res = await runWithReauth(email, () => {
           // A secret nobody can see is of no use: send nothing once the page is left.
           if (cancelled) throw new ApiError(0, 'aborted', t('ui.api.aborted'));
-          return api.post(URL_TOKENS, body);
+          return api.post(kind.url, body);
         }, { signal: left.signal });
         if (cancelled) return;
         creating = false;
@@ -316,24 +353,25 @@ export function mountViewTokensSection(container, { state, notify }) {
     }
 
     close = dialog({
-      title: t('ui.settings.viewTokens.createTitle'),
+      title: t(key('createTitle')),
       // Kept open while the request runs, so the secret has somewhere to appear.
       canClose: () => !creating,
       body: el('div', { className: 'form-stack' }, [
-        el('p', { className: 'card-desc', text: t('ui.settings.viewTokens.rights') }),
+        el('p', { className: 'card-desc', text: t(key('rights')) }),
         errHost,
         el('div', { className: 'field' }, [
-          el('label', { for: 'token-name', text: t('ui.settings.viewTokens.colName') }),
+          el('label', { for: 'token-name', text: t(key('colName')) }),
           nameInput,
         ]),
         el('div', { className: 'field' }, [
-          el('label', { for: 'token-view-search', text: t('ui.settings.viewTokens.searchViews') }),
+          el('label', { for: `token-${kind.item}-search`, text: t(key('search')) }),
           search,
           count,
           choices,
         ]),
+        extra?.node ?? null,
         el('div', { className: 'field' }, [
-          el('label', { for: 'token-expiry', text: t('ui.settings.viewTokens.colExpiry') }),
+          el('label', { for: 'token-expiry', text: t(key('colExpiry')) }),
           expiry,
         ]),
         dateField,
@@ -367,11 +405,11 @@ export function mountViewTokensSection(container, { state, notify }) {
       try {
         await navigator.clipboard.writeText(field.value);
         copied = true;
-        say('ui.settings.viewTokens.copied');
+        say(key('copied'));
       } catch {
         field.focus();
         field.select?.();
-        say('ui.settings.viewTokens.copyByHand');
+        say(key('copyByHand'));
       }
     }
 
@@ -382,11 +420,11 @@ export function mountViewTokensSection(container, { state, notify }) {
         let discard = false;
         let back = () => {};
         back = dialog({
-          title: t('ui.settings.viewTokens.discardTitle'),
-          body: el('p', { className: 'card-desc', 'data-testid': 'token-discard-confirm', text: t('ui.settings.viewTokens.discardMessage') }),
+          title: t(key('discardTitle')),
+          body: el('p', { className: 'card-desc', 'data-testid': 'token-discard-confirm', text: t(key('discardMessage')) }),
           footer: [
-            button('ui.settings.viewTokens.discardBack', 'btn-token-discard-back', () => back('cancel')),
-            button('ui.settings.viewTokens.discardConfirm', 'btn-token-discard', () => {
+            button(key('discardBack'), 'btn-token-discard-back', () => back('cancel')),
+            button(key('discardConfirm'), 'btn-token-discard', () => {
               discard = true;
               back('confirm');
               close('discard');
@@ -403,7 +441,7 @@ export function mountViewTokensSection(container, { state, notify }) {
     secretLeave = () => copied || askDiscard();
 
     close = dialog({
-      title: t('ui.settings.viewTokens.secretTitle', { name: res?.name ?? '' }),
+      title: t(key('secretTitle'), { name: res?.name ?? '' }),
       canClose: (reason) => {
         if (copied || reason === 'discard') return true;
         void askDiscard();
@@ -414,22 +452,22 @@ export function mountViewTokensSection(container, { state, notify }) {
         secretLeave = null;
       },
       body: el('div', { className: 'form-stack' }, [
-        renderBanner({ type: 'warning', text: t('ui.settings.viewTokens.secretOnce') }),
+        renderBanner({ type: 'warning', text: t(key('secretOnce')) }),
         el('div', { className: 'field' }, [
-          el('label', { for: 'token-secret', text: t('ui.settings.viewTokens.secretLabel') }),
+          el('label', { for: 'token-secret', text: t(key('secretLabel')) }),
           field,
         ]),
-        button('ui.settings.viewTokens.copy', 'btn-token-copy', () => void copy(), 'btn btn-primary'),
+        button(key('copy'), 'btn-token-copy', () => void copy(), 'btn btn-primary'),
         status,
       ]),
-      footer: [button('ui.settings.viewTokens.done', 'btn-token-secret-done', () => close('button'))],
+      footer: [button(key('done'), 'btn-token-secret-done', () => close('button'))],
     });
   }
 
-  container.appendChild(el('div', { 'data-testid': 'settings-view-tokens' }, [
-    sectionIntro(t('ui.settings.tabViewTokens'), t('ui.settings.viewTokens.intro')),
+  container.appendChild(el('div', { 'data-testid': `settings-${kind.slug}` }, [
+    sectionIntro(t(kind.titleKey), t(key('intro'))),
     actionBar(
-      [button('ui.settings.viewTokens.create', 'btn-token-create', () => openCreate(), 'btn btn-primary btn-sm')],
+      [createButton],
       [button('ui.common.refresh', 'btn-tokens-refresh', () => { setNotice('info', ''); void load(); }, 'btn btn-sm')],
     ),
     noticeHost,
