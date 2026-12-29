@@ -755,6 +755,7 @@ export const EN_MESSAGES = {
   'ui.designer.securityReadOnly': 'Only a Master Admin may create, edit, or delete roles, permission groups, and permissions.',
   'ui.designer.appReadOnly': 'You do not have permission to customize this application. Ask a Master Admin for Customize access.',
   'ui.designer.treeSearch': 'Search applications and items…',
+  'ui.designer.treeToggle': 'Show or hide {name}',
   'ui.designer.treeEmptyDev': 'No applications yet. Click Create application to build your first one.',
   'ui.designer.treeEmptyReadOnly': 'No applications installed in {env} yet. Import a reviewed package to install one.',
   'ui.designer.treeNoMatch': 'Nothing matches your search.',

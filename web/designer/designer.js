@@ -23,6 +23,7 @@ import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/d
 import { t } from '../core/i18n.js';
 import { ApiError } from '../core/api.js';
 import { registerArea } from '../core/registry.js';
+import { menuGroupState } from '../core/nav.js';
 import {
   ARTIFACT_KINDS,
   KIND_GROUPS,
@@ -380,6 +381,51 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
   });
 }
 
+/** A tree with more items than this starts closed around the open one. */
+const TREE_OPEN_LIMIT = 30;
+
+let lastTreePlace = null;
+// Where the tree was left: without a search, and while searching.
+let treeScroll = { user: null, top: 0, searchTop: 0 };
+let treeGroupSeq = 0;
+
+/**
+ * A button that opens and closes `list`. While searching everything starts open and what is
+ * closed is not remembered.
+ */
+function treeToggle({ groups, id, fallback, searching, list, controls, ...attrs }, children) {
+  const open = searching || groups.isOpen(id, fallback);
+  treeGroupSeq += 1;
+  list.setAttribute('id', `tree-group-${treeGroupSeq}`);
+  list.hidden = !open;
+  const button = el('button', {
+    type: 'button',
+    'aria-expanded': String(open),
+    'aria-controls': `tree-group-${treeGroupSeq}`,
+    ...attrs,
+    onClick: () => set(list.hidden),
+  }, [el('span', { className: 'nav-chevron', 'aria-hidden': 'true' }), children]);
+  const set = (next) => {
+    list.hidden = !next;
+    button.setAttribute('aria-expanded', String(next));
+    if (!searching) groups.setClosed(id, !next);
+  };
+  controls.push(set);
+  return button;
+}
+
+/** Puts the tree back where it was once it is on the page; on arrival the open item is shown. */
+function restoreTreeScroll(list, top, navigated) {
+  requestAnimationFrame(() => {
+    list.scrollTop = top;
+    const link = navigated ? list.querySelector('.tree-artifact-link.is-active') : null;
+    if (!link) return;
+    const box = list.getBoundingClientRect();
+    const at = link.getBoundingClientRect();
+    if (at.top < box.top || at.bottom > box.bottom) list.scrollTop += at.top - box.top - box.height / 2;
+  });
+}
+
 function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOnly, env, router, notify, reloadMetadata, onRefresh, onPickMobileItem }) {
   const q = searchQuery.trim().toLowerCase();
   const canExec = store.canChangeExecutables();
@@ -411,6 +457,22 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
     return pane;
   }
 
+  const userId = state.user?.id;
+  const searching = Boolean(q);
+  if (treeScroll.user !== userId) treeScroll = { user: userId, top: 0, searchTop: 0 };
+  if (!searching) treeScroll.searchTop = 0;
+  listWrap.addEventListener('scroll', () => {
+    treeScroll[searching ? 'searchTop' : 'top'] = listWrap.scrollTop;
+  });
+
+  // Arrival opens the way to the open item once: a redraw of the same page leaves a closed group alone.
+  const place = `${userId}\0${route.path}`;
+  const navigated = place !== lastTreePlace;
+  lastTreePlace = place;
+  const large = store.artifacts.filter((a) => a.kind !== 'app').length > TREE_OPEN_LIMIT;
+  const controls = [];
+  const count = (n) => el('span', { className: 'tree-count', text: String(n) });
+
   let matchedAny = false;
 
   for (const app of apps) {
@@ -438,12 +500,26 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
     if (q && !appMatchesDirect && matchingArtifacts.length === 0) continue;
     matchedAny = true;
 
+    const groups = menuGroupState(userId, `designer:${app.name}`);
+    if (navigated && route.params?.app === app.name && route.params?.model) {
+      const { model, kind, name } = route.params;
+      const way = model === '_' ? ['app'] : ['app', ...(name ? [`model:${model}`, `kind:${model}:${kind}`] : [])];
+      for (const id of way) groups.setClosed(id, false);
+    }
     const appActive = route.params?.app === app.name && !route.params?.model;
     const appEditable = !readOnly && !isSystemApp && canEditApp(state, app.name);
     const appNode = el('div', { className: 'tree-app-node', 'data-testid': `tree-app-${app.name}` });
 
+    const modelsWrap = el('div', { className: 'tree-children' });
+    const shownCount = matchingArtifacts.filter((a) => appModels.some((m) => m.name === a.artifact?.model)).length;
     appNode.appendChild(
       el('div', { className: appActive ? 'tree-row tree-app-row is-active' : 'tree-row tree-app-row' }, [
+        treeToggle({
+          groups, id: 'app', fallback: !large || apps.length === 1, searching, list: modelsWrap, controls,
+          className: 'tree-toggle',
+          'data-testid': `tree-toggle-app-${app.name}`,
+          'aria-label': t('ui.designer.treeToggle', { name: app.label || app.name }),
+        }),
         el('a', {
           href: `/designer/app/${encodeURIComponent(app.name)}`,
           className: 'tree-link',
@@ -458,6 +534,7 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
               : null,
           ]),
         ]),
+        count(shownCount),
         appEditable
           ? el('div', { className: 'tree-row-actions' }, [
               el('a', {
@@ -496,7 +573,6 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
     );
 
     // Models under App
-    const modelsWrap = el('div', { className: 'tree-children' });
     for (const model of appModels) {
       const modelArtifacts = matchingArtifacts.filter((a) => a.artifact?.model === model.name);
       const modelMatches = !q ||
@@ -509,8 +585,15 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
       const modelActive = route.params?.app === app.name && route.params?.model === model.name && !route.params?.name;
       const modelNode = el('div', { className: 'tree-model-node', 'data-testid': `tree-model-${app.name}-${model.name}` });
 
+      const kindsWrap = el('div', { className: 'tree-children' });
       modelNode.appendChild(
         el('div', { className: modelActive ? 'tree-row tree-model-row is-active' : 'tree-row tree-model-row' }, [
+          treeToggle({
+            groups, id: `model:${model.name}`, fallback: !large, searching, list: kindsWrap, controls,
+            className: 'tree-toggle',
+            'data-testid': `tree-toggle-model-${app.name}-${model.name}`,
+            'aria-label': t('ui.designer.treeToggle', { name: model.label || model.name }),
+          }),
           el('a', {
             href: `/designer/app/${encodeURIComponent(app.name)}/model/${encodeURIComponent(model.name)}`,
             className: 'tree-link',
@@ -521,6 +604,7 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
             el('span', { className: 'tree-label', text: model.label || model.name }),
             el('span', { className: `${layerBadgeClass(model.layer)} tree-layer-badge`, text: model.layer }),
           ]),
+          count(modelArtifacts.length),
           appEditable
             ? el('div', { className: 'tree-row-actions' }, [
                 el('button', {
@@ -561,14 +645,17 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
         byKind.get(art.kind).push(art);
       }
 
-      const kindsWrap = el('div', { className: 'tree-children' });
       for (const kind of ARTIFACT_KINDS) {
         const list = byKind.get(kind);
         if (!list || list.length === 0) continue;
+        const items = el('div', { className: 'tree-kind-items' });
         const kindGroup = el('div', { className: 'tree-kind-group' }, [
-          el('div', { className: 'tree-kind-heading' }, [
-            el('span', { text: `${kindLabel(kind, t)} (${list.length})` }),
-          ]),
+          treeToggle({
+            groups, id: `kind:${model.name}:${kind}`, fallback: !large, searching, list: items, controls,
+            className: 'tree-kind-heading',
+            'data-testid': `tree-toggle-kind-${app.name}-${model.name}-${kind}`,
+          }, el('span', { text: `${kindLabel(kind, t)} (${list.length})` })),
+          items,
         ]);
         for (const item of list) {
           const isCur = route.params?.kind === item.kind && route.params?.name === item.name;
@@ -576,7 +663,7 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
           const restricted =
             (isExecutableKind(item.kind) && !canExec) ||
             (isSecurityKind(item.kind) && !isOwner);
-          kindGroup.appendChild(
+          items.appendChild(
             el('a', {
               href: `/designer/app/${encodeURIComponent(app.name)}/model/${encodeURIComponent(model.name)}/${encodeURIComponent(item.kind)}/${encodeURIComponent(item.name)}`,
               className: isCur ? 'tree-artifact-link is-active' : 'tree-artifact-link',
@@ -608,7 +695,23 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
     listWrap.appendChild(el('p', { className: 'muted-text tree-empty', text: t('ui.designer.treeNoMatch') }));
   }
 
+  const all = (testId, key, open) => {
+    const button = el('button', {
+      type: 'button',
+      className: 'nav-mini-btn',
+      'data-testid': testId,
+      text: t(key),
+      onClick: () => { for (const set of controls) set(open); },
+    });
+    button.disabled = searching;
+    return button;
+  };
+  pane.appendChild(el('div', { className: 'tree-tools' }, [
+    all('tree-expand-all', 'ui.nav.expandAll', true),
+    all('tree-collapse-all', 'ui.nav.collapseAll', false),
+  ]));
   pane.appendChild(listWrap);
+  restoreTreeScroll(listWrap, searching ? treeScroll.searchTop : treeScroll.top, navigated);
   return pane;
 }
 
@@ -1758,6 +1861,7 @@ function mountDesignerArea(container, context) {
               if (splitEl) {
                 splitEl.classList.remove('mobile-show-content');
                 splitEl.classList.add('mobile-show-tree');
+                splitEl.querySelector('.tree-artifact-link.is-active')?.scrollIntoView({ block: 'center' });
               }
             },
           }),

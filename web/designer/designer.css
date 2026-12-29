@@ -160,10 +160,62 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  font: inherit;
   font-size: 11px;
   font-weight: 700;
+  text-align: left;
   color: var(--muted);
   padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tree-toggle {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 24px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.tree-toggle:hover,
+.tree-kind-heading:hover {
+  background: var(--surface-hover);
+}
+
+.tree-toggle[aria-expanded="true"] .nav-chevron,
+.tree-kind-heading[aria-expanded="true"] .nav-chevron {
+  transform: rotate(90deg);
+}
+
+.tree-kind-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tree-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.tree-tools {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 0 8px 4px 0;
 }
 
 .kind-chip {
@@ -1721,7 +1773,15 @@
 
 @media (max-width: 640px) {
   .tree-link,
-  .tree-artifact-link {
+  .tree-artifact-link,
+  .tree-kind-heading,
+  .tree-tools .nav-mini-btn {
+    min-height: 44px;
+  }
+
+  .tree-toggle,
+  .tree-tools .nav-mini-btn {
+    min-width: 44px;
     min-height: 44px;
   }
 
@@ -1740,4 +1800,9 @@
     max-height: none;
     overflow: visible;
   }
+}
+
+.tree-tools .nav-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }

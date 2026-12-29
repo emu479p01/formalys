@@ -755,6 +755,7 @@ export const TH_MESSAGES = {
   'ui.designer.securityReadOnly': 'เฉพาะผู้ดูแลระบบหลักเท่านั้นที่สามารถสร้าง แก้ไข หรือลบบทบาท กลุ่มสิทธิ์ และสิทธิ์การใช้งานได้',
   'ui.designer.appReadOnly': 'คุณไม่มีสิทธิ์ปรับแต่งแอปพลิเคชันนี้ กรุณาติดต่อผู้ดูแลระบบหลักเพื่อขอสิทธิ์ปรับแต่ง',
   'ui.designer.treeSearch': 'ค้นหาแอปพลิเคชันและรายการ…',
+  'ui.designer.treeToggle': 'แสดงหรือซ่อน {name}',
   'ui.designer.treeEmptyDev': 'ยังไม่มีแอปพลิเคชัน กดปุ่มสร้างแอปพลิเคชันเพื่อเริ่มต้น',
   'ui.designer.treeEmptyReadOnly': 'ยังไม่มีแอปพลิเคชันใน {env} กดนำเข้าแพ็กเกจเพื่อติดตั้ง',
   'ui.designer.treeNoMatch': 'ไม่พบรายการที่ตรงกับคำค้นหา',
