@@ -10,6 +10,7 @@ A program can read views with a view token, or work on app designs with an AI to
 - [Read a view](#read-a-view)
 - [Behind Cloudflare Access](#behind-cloudflare-access)
 - [Tell who refused a request](#tell-who-refused-a-request)
+- [Try it with Postman](#try-it-with-postman)
 - [Store, replace and end credentials](#store-replace-and-end-credentials)
 
 ## Which token for what
@@ -87,6 +88,20 @@ Do not follow redirects, and check the status and `Content-Type` before you read
 Both layers use `401` and `403`, so the `Content-Type` tells them apart: HTML comes from Access, JSON from Formalys.
 
 Asking again with the same credentials does not help in any of these cases.
+
+## Try it with Postman
+
+Import both files into Postman:
+
+- [Collection](postman/formalys-api.postman_collection.json): views, sign-in, records and app designs
+- [Environment](postman/formalys-example.postman_environment.json): the address and the credentials, all empty
+
+1. Select the environment and set `baseUrl` to the address of your instance, without a slash at the end.
+2. Behind Cloudflare Access, set `cfClientId` and `cfClientSecret`. Leave both empty without it.
+3. Run **1. Connection** first. It needs no Formalys credential. If Access stops the request, the test result says why.
+4. Set `viewToken` and `viewName` and run **2. Views**.
+
+The record requests sign in with an email and a password, not with a token. They create, change and delete a real record, so run them on a test instance. Do not share an environment that holds your credentials.
 
 ## Store, replace and end credentials
 
