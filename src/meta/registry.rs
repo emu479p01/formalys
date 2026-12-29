@@ -96,6 +96,15 @@ impl Registry {
         &self.inner.sources
     }
 
+    /// A rebuild of the same artifacts keeps what was loaded for them.
+    pub(crate) fn keep_scripts_of(&mut self, earlier: &Registry) {
+        if self.revision() == earlier.revision()
+            && let Some(inner) = Arc::get_mut(&mut self.inner)
+        {
+            inner.scripts_cache = earlier.inner.scripts_cache.clone();
+        }
+    }
+
     pub(crate) fn script_cache(&self) -> &Arc<crate::js::worker::ScriptCache> {
         &self.inner.scripts_cache
     }

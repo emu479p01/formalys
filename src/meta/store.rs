@@ -109,13 +109,15 @@ impl MetaStore {
                 error: error.to_string(),
             }]
         })?;
-        let registry = if artifacts.is_empty() {
+        let mut registry = if artifacts.is_empty() {
             Registry::empty()
         } else {
             build_registry(&artifacts)?
         };
+        registry.keep_scripts_of(&self.snapshot());
         let snapshot = Arc::new(registry);
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = snapshot.clone();
+        crate::js::worker::warm(&snapshot);
         self.loaded.store(true, Ordering::SeqCst);
         Ok(snapshot)
     }
@@ -371,7 +373,9 @@ impl MetaStore {
             .map_err(ApplyError::Database)?;
         crate::ai::data::store::prune(&tx, &after).map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
-        *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(after);
+        let after = Arc::new(after);
+        *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = after.clone();
+        crate::js::worker::warm(&after);
         self.loaded.store(true, Ordering::SeqCst);
         Ok(preview.next_revision.clone())
     }

@@ -13,7 +13,7 @@ const MAX_CODE_BYTES: usize = 100 << 20;
 /// The engine's heap without any code, and what each byte of code may add: the
 /// source, its compiled form and the text they arrive in.
 const BASE_MEMORY: usize = 64 << 20;
-const MEMORY_PER_CODE_BYTE: usize = 5;
+const MEMORY_PER_CODE_BYTE: usize = 8;
 /// From this much code that every worker must load, a start takes too long for a
 /// save, so loaded workers are kept ready. About 70 ms for each MiB.
 const SPARE_FROM_BYTES: usize = 1 << 20;
@@ -289,11 +289,7 @@ fn start(
         Budget::Publication => Slot::wait(&CHECKS, 1),
         _ => Slot::acquire(budget.is_action()),
     }?;
-    let command = WorkerCommand {
-        program: worker_program()?,
-        args: vec!["--js-worker".into()],
-        time_zone: None,
-    };
+    let command = command()?;
     let keeps = !check && program.load_bytes() >= SPARE_FROM_BYTES;
     let ready = if keeps { cache.take() } else { None };
     let (worker, errors) = match ready {
@@ -313,6 +309,42 @@ fn start(
         },
         errors,
     )))
+}
+
+fn command() -> Result<WorkerCommand, ScriptError> {
+    Ok(WorkerCommand {
+        program: worker_program()?,
+        args: vec!["--js-worker".into()],
+        time_zone: None,
+    })
+}
+
+/// Loads the ready workers of a revision that keeps them before a request asks:
+/// after a publication and at server start. It returns at once.
+pub(crate) fn warm(registry: &Arc<Registry>) {
+    let scripts: usize = registry
+        .sources()
+        .iter()
+        .filter(|artifact| {
+            matches!(
+                artifact.get("kind").and_then(serde_json::Value::as_str),
+                Some("script" | "scriptExtension")
+            )
+        })
+        .filter_map(|artifact| artifact.get("code")?.as_str())
+        .map(str::len)
+        .sum();
+    if scripts < SPARE_FROM_BYTES {
+        return;
+    }
+    let registry = registry.clone();
+    std::thread::spawn(move || {
+        let cache = registry.script_cache();
+        let program = cache.program.get_or_init(|| prepare(&registry, false));
+        if let (Ok(Some(program)), Ok(command)) = (program.clone(), command()) {
+            ScriptCache::fill(cache, command, program);
+        }
+    });
 }
 
 fn prepare(registry: &Registry, check: bool) -> Result<Option<Arc<Prepared>>, ScriptError> {

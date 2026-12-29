@@ -76,9 +76,8 @@ fn start_time_and_memory() {
         .split(',')
         .map(|s| s.parse().unwrap())
         .collect();
-    let heap: usize = std::env::var("HEAP_MIB").map_or(1024, |s| s.parse().unwrap());
-    let limits = Limits {
-        memory_bytes: heap << 20,
+    let heap: Option<usize> = std::env::var("HEAP_MIB").ok().map(|s| s.parse().unwrap());
+    let base = Limits {
         load_cpu_ms: 120_000,
         load_wall_ms: 120_000,
         wall_ms: 120_000,
@@ -87,6 +86,11 @@ fn start_time_and_memory() {
     for scripts in [false, true] {
         for &mib in &sizes {
             let program = program(mib, scripts);
+            // The heap the server gives this much code.
+            let limits = Limits {
+                memory_bytes: heap.unwrap_or(64 + 8 * mib) << 20,
+                ..base
+            };
             for check in [false, true] {
                 let at = Instant::now();
                 let prepared = Arc::new(if check {
@@ -120,6 +124,33 @@ fn start_time_and_memory() {
                     }
                 }
                 times.sort();
+                if !check && failed.is_empty() {
+                    // Loaded ahead of its request, as the kept workers are.
+                    let mut ready: Vec<Worker> = (0..4)
+                        .map(|_| {
+                            Worker::start_prepared(&command(), prepared.clone(), limits)
+                                .expect("worker")
+                                .0
+                        })
+                        .collect();
+                    let four: u64 = ready.iter().map(|w| memory_kib(w.id(), "VmRSS:")).sum();
+                    let mut calls: Vec<Duration> = ready
+                        .iter_mut()
+                        .map(|worker| {
+                            let at = Instant::now();
+                            worker
+                                .invoke(&mut Memory::new(&[]), USER, "f0", "{}")
+                                .expect("call");
+                            at.elapsed()
+                        })
+                        .collect();
+                    calls.sort();
+                    println!(
+                        "          {mib:3} MiB ready: call median {:?}, four workers rss {} MiB",
+                        calls[calls.len() / 2],
+                        four / 1024
+                    );
+                }
                 println!(
                     "{:9} {mib:3} MiB {:5}: start+call median {:?}, prepare {prepare:?}, rss {} MiB, peak {} MiB {failed}",
                     if scripts { "scripts" } else { "functions" },

@@ -77,10 +77,9 @@ async fn loaded_workers_wait_for_a_request_and_go_with_the_revision() {
         json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Base","layer":"DEV","code":code}),
     )
     .await;
-    until("nothing waits before a request", |w| w.is_empty()).await;
-
-    save(&app, &owner).await;
-    let ready = until("two workers wait", |w| w.len() == 2).await;
+    let ready = until("two workers wait after the publication", |w| w.len() == 2).await;
+    // Both processes exist before both have loaded.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     save(&app, &owner).await;
     let after = until("one was used and replaced", |w| w.len() == 2 && *w != ready).await;
     assert_eq!(ready.intersection(&after).count(), 1);
@@ -92,8 +91,7 @@ async fn loaded_workers_wait_for_a_request_and_go_with_the_revision() {
             "values":[{"name":"First","value":1}]}),
     )
     .await;
-    save(&app, &owner).await;
-    until("the old revision's workers are gone", |w| {
+    until("new workers replace the old revision's", |w| {
         w.len() == 2 && w.is_disjoint(&after)
     })
     .await;
