@@ -57,6 +57,7 @@ A view token lets another program read views without signing in. Only a Master A
 
 - **Create token:** give it a name, choose up to 100 views and an expiry: 30, 90 (default) or 365 days, a date, or none. The server may ask for your password first. The secret is shown once, so copy it then. The program sends it as `Authorization: Bearer <secret>` to `/api/views/<name>/data`.
 - A token reads with the rights of the account that created it.
+- For a program behind Cloudflare Access, see [API access](api-access.md#behind-cloudflare-access).
 - **Revoke:** the token stops working at once. The list keeps it as revoked.
 
 ## Disk space of deleted files
