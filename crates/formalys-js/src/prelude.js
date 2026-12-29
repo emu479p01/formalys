@@ -465,11 +465,14 @@
       'TextDecoder', 'structuredClone', 'crypto', 'eval', 'Function', 'globalThis']);
     for (let i = 0; i < source.length; ++i) {
       const { 0: token, index } = source[i];
-      const dot = source[i + 1]?.[0];
-      const property = source[i + 2]?.[0];
-      if (forbidden.has(token) || (token === 'kernel' && !(dot === '.' && ['actions', 'events', 'hooks'].includes(property)))) {
+      const before = source[i - 1]?.[0];
+      const next = source[i + 1]?.[0];
+      const member = source[i + 2]?.[0];
+      // `row.URL`, `row?.URL` and `{ URL: 1 }` only name a property. `...URL` does not.
+      if ((before === '.' && source[i - 2]?.[0] !== '.') || (next === ':' && (before === '{' || before === ','))) continue;
+      if (forbidden.has(token) || (token === 'kernel' && !(next === '.' && ['actions', 'events', 'hooks'].includes(member)))) {
         const line = unit.code.slice(0, index).split(/\n|\r/).length;
-        const name = token === 'kernel' && dot === '.' ? `kernel.${property}` : token;
+        const name = token === 'kernel' && next === '.' ? `kernel.${member}` : token;
         throw new ScriptUnsupportedError(`line ${line}: ${name} is not available in the isolated script runtime`);
       }
     }

@@ -648,6 +648,7 @@ fn text_that_is_no_url_is_a_type_error() {
           bad.map((args) => URL.canParse(...args)),
           URL.canParse("http://example.test"), URL.canParse("b", "http://example.test"),
           new URL("http://example.test/\ud800").pathname,
+          new URL("http://B\u00fccher.example").hostname,
         ];
         "#,
     );
@@ -658,7 +659,8 @@ fn text_that_is_no_url_is_a_type_error() {
             vec![false; 8],
             true,
             true,
-            "/%EF%BF%BD"
+            "/%EF%BF%BD",
+            "xn--bcher-kva.example"
         ])
     );
 }
@@ -753,4 +755,65 @@ fn one_script_cannot_change_urls_for_another() {
             []
         ])
     );
+}
+
+/// The publication check of product programs, for one function body.
+fn load_errors(code: &str) -> (Run, Vec<String>) {
+    let program = Program {
+        authorize_create: true,
+        tables: tables(),
+        functions: vec![function("f", Mode::Transactional, code)],
+        ..Program::default()
+    };
+    let (worker, errors) = Worker::spawn(&command(), &program, Limits::default()).expect("worker");
+    let run = Run {
+        worker,
+        host: Memory::new(&program.tables),
+    };
+    (run, errors.into_iter().map(|e| e.error).collect())
+}
+
+#[test]
+fn property_names_and_object_keys_may_use_reserved_words() {
+    let (mut run, errors) = load_errors(
+        r#"
+        const row = { process: 1, URL: 2, fetch: 3, kernel: 4,
+          require: 5 };
+        const own = [row.process, row?.URL, row . fetch, row.kernel, row.require];
+        // The same spellings as properties of the global object reach nothing.
+        const host = [this.require, this.process, this.module, this.exports, this?.fetch,
+          this.XMLHttpRequest, this.WebSocket, this.fs, this.Buffer, this.setTimeout,
+          this.setInterval, this.Intl, this.TextEncoder, this.TextDecoder, this.structuredClone,
+          this.crypto, this.import, this.kernel];
+        const g = this.globalThis;
+        const indirect = [this.eval("typeof process"), this.Function("return typeof require")(),
+          typeof g["pro" + "cess"]];
+        return [own, host.filter((v) => v !== undefined).length, indirect];
+        "#,
+    );
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(
+        run.call("f").unwrap(),
+        json!([[1, 2, 3, 4, 5], 0, ["undefined", "undefined", "undefined"]])
+    );
+}
+
+#[test]
+fn reserved_words_as_identifiers_are_still_refused() {
+    for code in [
+        "process.exit(1);",
+        "return [...process];",
+        "return { process };",
+        "return { [process]: 1 };",
+        "return 1 ? process : 2;",
+        "return [1, fetch];",
+        "return f(1, require('fs'));",
+        "return kernel.db;",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("is not available"),
+            "{code}: {errors:?}"
+        );
+    }
 }
