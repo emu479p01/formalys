@@ -4,6 +4,7 @@ pub(crate) mod hooks;
 pub mod host_api;
 mod http_service;
 pub(crate) mod mail;
+pub(crate) mod params;
 #[cfg(feature = "js-test-seam")]
 pub mod test_seam;
 pub(crate) mod worker;

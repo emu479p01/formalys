@@ -343,6 +343,19 @@ pub fn resource_target_exists(registry: &Registry, key: &str) -> bool {
                 _ => true,
             }
         }
+        Some("function") => {
+            let Some(function) = registry.function(parts.get(1).copied().unwrap_or("")) else {
+                return false;
+            };
+            match parts.get(2).copied() {
+                Some("parameter") => function
+                    .parameters
+                    .iter()
+                    .flatten()
+                    .any(|parameter| Some(parameter.name.as_str()) == parts.get(3).copied()),
+                _ => true,
+            }
+        }
         Some("view") => registry.view(parts.get(1).copied().unwrap_or("")).is_some(),
         Some("chart") => registry
             .chart(parts.get(1).copied().unwrap_or(""))
