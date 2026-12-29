@@ -32,7 +32,7 @@ The answer is JSON. The token reads only the views chosen for it, with the prese
 
 ## Behind Cloudflare Access
 
-**Status: not tested.** This section follows the Formalys code and the Cloudflare documentation. It was not run against a real Access application.
+**Status: tested for views** on 2026-12-29, with Formalys behind a real Access application: a program with both credentials reads a view, and requests without a service token, with a wrong one or without a matching policy stop at Access. Not tested: AI tokens through Access, and expired credentials.
 
 Access checks a request before it reaches Formalys. It does not know Formalys tokens, so it sends a program that has only a Formalys token to its sign-in page. The program needs two credentials, one for each layer:
 
@@ -47,8 +47,10 @@ Neither replaces the other. A service token gives no rights in Formalys.
 
 **2. Allow it with a Service Auth policy.** The place depends on the path:
 
-- **Views:** add a policy with the action **Service Auth**, which includes only this service token, to the Access application that already protects the hostname. Keep its **Allow** policy for people. Do not make a separate Access application for `/api/views/*`: signed-in people use the same path for charts, a more specific application does not inherit the policies of the hostname, and Formalys accepts Access sign-ins for one application only.
+- **Views:** add a policy with the action **Service Auth**, which includes only this service token, to the Access application that already protects the hostname. Keep its **Allow** policy for people. A service token in an **Allow** policy does not work. Do not make a separate Access application for `/api/views/*`: signed-in people use the same path for charts, a more specific application does not inherit the policies of the hostname, and Formalys accepts Access sign-ins for one application only.
 - **AI tools:** `/mcp` and `/api/v1/ai/*` are not used by the browser, so they can have their own Access application with only the Service Auth policy. See [AI tools](ai-tools.md#cloudflare-access).
+
+Check that the policy is in the list of the application and save the application. A policy that was created but not assigned has no effect: Access then answers `403`.
 
 With the policy for views, the service token passes the gate for the whole hostname. Formalys still asks for its own sign-in on every other screen and API, and the service token cannot be used to sign in. Give it only to programs you trust to reach the sign-in page.
 
@@ -71,12 +73,18 @@ Do not follow redirects, and check the status and `Content-Type` before you read
 
 | Answer | Who refused | What to check |
 |---|---|---|
-| A redirect to `cloudflareaccess.com`, or an HTML page | Cloudflare Access | Service token missing, wrong, expired or not in the Service Auth policy |
+| Redirect to `cloudflareaccess.com` | Cloudflare Access | The service token headers are missing. Without strict service token authentication, also any case of the next two rows |
+| `401` with an HTML page | Cloudflare Access | Service token wrong, expired or turned off |
+| `403` with an HTML page | Cloudflare Access | Service token known, but no Service Auth policy of this application allows it |
 | `401` with JSON, code `unauthenticated` | Formalys | Formalys token missing, wrong, expired or revoked |
 | `404` with JSON | Formalys | The view does not exist, or the token or its creator may not read it |
 | `403` with JSON | Formalys | The action is not allowed, or the request came with another `Host` than the instance's own |
 
 `/mcp` answers a refused tool call as MCP does: status `200` with `"isError": true` in the result. Check that field as well.
+
+[Strict service token authentication](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/#strict-service-token-authentication) is a setting of the Cloudflare organization. With it, Access answers a program with `401` or `403` and not with its sign-in page.
+
+Both layers use `401` and `403`, so the `Content-Type` tells them apart: HTML comes from Access, JSON from Formalys.
 
 Asking again with the same credentials does not help in any of these cases.
 
