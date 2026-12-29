@@ -18,7 +18,7 @@ The preview of a change or a package import loads the code before anyone can con
 
 `require`, `process`, `module`, `exports`, `import`, `fetch`, `XMLHttpRequest`, `WebSocket`, `fs`, `Buffer`, `setTimeout`, `setInterval`, `Intl`, `TextEncoder`, `TextDecoder`, `structuredClone`, `crypto`, `eval`, `Function` and `globalThis`.
 
-The same words are allowed as names of properties, such as `row.process` or `{ module: 1 }`.
+The same words are allowed after a dot, as in `row.process`, as the key in `{ module: 1 }`, and in quoted text. Elsewhere the check refuses the word itself, also where JavaScript would allow it: a method written as `{ process() {} }` or a regular expression such as `/process/`. Write `{ process: function () {} }` or `new RegExp('process')` instead.
 
 Text functions that depend on a language, such as `toLocaleString` and `localeCompare`, stop with an error.
 

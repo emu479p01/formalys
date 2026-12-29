@@ -23,8 +23,8 @@
 
 1.9.0 keeps schema 11 and adds no tables. Update from 1.8.x in the browser or on the command line; records and settings stay.
 
-- **Rollback to 1.8.x:** first take `URL` and `URLSearchParams` out of your scripts and functions, and the words listed under [Not available](scripts.md#not-available) where they name a property. 1.8.x does not load such code, and then no script of the instance runs. An instance without such code rolls back as usual.
-- **Packages:** 1.8.x also refuses a package with such code. Update the receiving instance first.
+- **Rollback to 1.8.x:** first take `URL` and `URLSearchParams` out of your scripts and functions, and the words listed under [Not available](scripts.md#not-available) where they name a property. 1.8.x does not load code with `URL` or such a name, and then no script of the instance runs. A function with only `URLSearchParams` loads, but stops with an error when it runs. An instance without such code rolls back as usual.
+- **Packages:** 1.8.x refuses a package with code that it does not load, but accepts one that only uses `URLSearchParams`. Update the receiving instance first.
 - **Import and change previews** now check scripts. A package that 1.8.x refused only after **Confirm** now shows the error in the preview.
 - **View tokens:** an added Master Admin revokes their own tokens and those of people who are not Master Admins. The primary owner revokes any token.
 

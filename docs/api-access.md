@@ -76,12 +76,14 @@ Do not follow redirects, and check the status and `Content-Type` before you read
 | `404` with JSON | Formalys | The view does not exist, or the token or its creator may not read it |
 | `403` with JSON | Formalys | The action is not allowed, or the request came with another `Host` than the instance's own |
 
+`/mcp` answers a refused tool call as MCP does: status `200` with `"isError": true` in the result. Check that field as well.
+
 Asking again with the same credentials does not help in any of these cases.
 
 ## Store, replace and end credentials
 
 - Keep both credentials in the secret store of the program, never in a URL, a repository or a log.
 - Give each program its own pair, so you can end one without the others.
-- Both have their own end date. Note the earlier one.
+- Each has its own end date; a view token can also be made without one. Note the earlier date.
 - **Replace a view token:** create the new one, change the program, check that it works, then revoke the old one.
 - **Leaked:** revoke the Formalys token and the Cloudflare service token. Ending only one leaves the other valid.
