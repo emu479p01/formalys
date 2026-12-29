@@ -791,7 +791,10 @@ export function mountFormPage(container, context) {
           const result = await inputs.run({ ...body, recordId: id, id });
           // The dialog stays until the record is shown, so nothing is typed
           // into values that are about to be replaced.
-          await reloadRecord();
+          // The function has run: a failed reload must not look like a failed run.
+          await reloadRecord().catch((err) => {
+            statusHost.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
+          });
           setRunning(false);
           close('done');
           if (cancelled) return;
