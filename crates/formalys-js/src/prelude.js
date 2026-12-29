@@ -31,6 +31,8 @@
     thrown.set(token, error);
     let name = 'Error';
     let message;
+    // The engine throws a bare null when no memory is left for an error object.
+    if (error === null) return { name: 'InternalError', message: 'out of memory, or the script threw null', token };
     try {
       name = String((error && error.constructor && error.constructor.name) || 'Error');
       message = String(error && error.message !== undefined ? error.message : error);
