@@ -82,6 +82,104 @@
   };
   globalThis.console = Object.freeze({ log, info: log, warn: log, error: log, debug: log });
 
+  // ---- URL: parsing only, done in memory by the worker ----
+  // Scripts share one global, so what one of them could replace is taken here.
+  const URL_CHARS = 8192;
+  const Str = String;
+  const { apply } = Reflect;
+  const wellFormed = String.prototype.toWellFormed;
+  function urlText(value) {
+    const text = apply(wellFormed, Str(value), []);
+    if (text.length > URL_CHARS) throw new TypeError(`URL is longer than ${URL_CHARS} characters`);
+    return text;
+  }
+  const readOnly = (what) => {
+    throw new ScriptUnsupportedError(`${what} cannot be changed in the isolated script runtime; build a new URL`);
+  };
+
+  class URLSearchParams {
+    #pairs;
+    #text;
+    constructor(init = '') {
+      if (typeof init !== 'string') {
+        throw new ScriptUnsupportedError('URLSearchParams takes a query string in the isolated script runtime');
+      }
+      const { pairs, text } = parse(io.query(urlText(init)));
+      this.#pairs = pairs;
+      this.#text = text;
+    }
+    get size() { return this.#pairs.length; }
+    get(name) {
+      const key = Str(name);
+      for (const pair of this.#pairs) if (pair[0] === key) return pair[1];
+      return null;
+    }
+    getAll(name) {
+      const key = Str(name);
+      const out = [];
+      for (const pair of this.#pairs) if (pair[0] === key) out[out.length] = pair[1];
+      return out;
+    }
+    has(name) { return this.get(name) !== null; }
+    *entries() { for (const [name, value] of this.#pairs) yield [name, value]; }
+    *keys() { for (const [name] of this.#pairs) yield name; }
+    *values() { for (const [, value] of this.#pairs) yield value; }
+    [Symbol.iterator]() { return this.entries(); }
+    forEach(callback, self) { for (const [name, value] of this.#pairs) apply(callback, self, [value, name, this]); }
+    toString() { return this.#text; }
+    append() { readOnly('URLSearchParams'); }
+    set() { readOnly('URLSearchParams'); }
+    delete() { readOnly('URLSearchParams'); }
+    sort() { readOnly('URLSearchParams'); }
+  }
+
+  class URL {
+    #parts;
+    #query = null;
+    constructor(input, base) {
+      const json = io.url(urlText(input), base === undefined ? null : urlText(base));
+      if (!json) throw new TypeError('Invalid URL');
+      this.#parts = parse(json);
+    }
+    static canParse(input, base) {
+      try { new URL(input, base); return true; } catch (error) {
+        if (error instanceof TypeError) return false;
+        throw error;
+      }
+    }
+    get href() { return this.#parts.href; }
+    get origin() { return this.#parts.origin; }
+    get protocol() { return this.#parts.protocol; }
+    get username() { return this.#parts.username; }
+    get password() { return this.#parts.password; }
+    get host() { return this.#parts.host; }
+    get hostname() { return this.#parts.hostname; }
+    get port() { return this.#parts.port; }
+    get pathname() { return this.#parts.pathname; }
+    get search() { return this.#parts.search; }
+    get hash() { return this.#parts.hash; }
+    get searchParams() { return this.#query ??= new URLSearchParams(this.#parts.search); }
+    set href(_) { readOnly('URL.href'); }
+    set origin(_) { readOnly('URL.origin'); }
+    set protocol(_) { readOnly('URL.protocol'); }
+    set username(_) { readOnly('URL.username'); }
+    set password(_) { readOnly('URL.password'); }
+    set host(_) { readOnly('URL.host'); }
+    set hostname(_) { readOnly('URL.hostname'); }
+    set port(_) { readOnly('URL.port'); }
+    set pathname(_) { readOnly('URL.pathname'); }
+    set search(_) { readOnly('URL.search'); }
+    set hash(_) { readOnly('URL.hash'); }
+    set searchParams(_) { readOnly('URL.searchParams'); }
+    toString() { return this.#parts.href; }
+    toJSON() { return this.#parts.href; }
+  }
+
+  for (const Class of [URL, URLSearchParams]) {
+    Object.freeze(Class.prototype);
+    Object.defineProperty(globalThis, Class.name, { value: Object.freeze(Class) });
+  }
+
   // ---- parent calls ----
   let request = null; // the running request
   function host(op, params) {
@@ -363,7 +461,7 @@
     const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|[^\s]/g;
     const source = Array.from(unit.code.matchAll(tokens)).filter(([text]) => !text.startsWith('//') && !text.startsWith('/*'));
     const forbidden = new Set(['require', 'process', 'module', 'exports', 'import', 'fetch', 'XMLHttpRequest',
-      'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'URL', 'TextEncoder',
+      'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'TextEncoder',
       'TextDecoder', 'structuredClone', 'crypto', 'eval', 'Function', 'globalThis']);
     for (let i = 0; i < source.length; ++i) {
       const { 0: token, index } = source[i];

@@ -101,7 +101,7 @@ fn scripts_see_no_host_environment() {
         r#"
         const g = Function("return this")();
         const names = ["require", "process", "module", "fetch", "XMLHttpRequest", "WebSocket",
-          "setTimeout", "setInterval", "Buffer", "Intl", "URL", "TextEncoder", "structuredClone",
+          "setTimeout", "setInterval", "Buffer", "Intl", "TextEncoder", "structuredClone",
           "crypto", "std", "os", "io", "request", "host", "dispatchAndReply"];
         return names.filter((n) => typeof g[n] !== "undefined");
         "#,
@@ -595,4 +595,162 @@ fn a_refusal_from_the_host_rolls_back_the_request() {
     assert_eq!(error.name, "SecurityError", "{error}");
     assert_eq!(error.message, "Access denied: read on 'TESTAPP_Secret'");
     assert_eq!((run.host.count(LOG), run.host.depth()), (0, 0));
+}
+
+#[test]
+fn urls_are_parsed_as_the_standard_says() {
+    let mut run = Run::sync(
+        Limits::default(),
+        r#"
+        const u = new URL("HTTPS://us%20er:pw@Example.TEST:8443/a/../b c?x=1&x=2&y=%20+z#frag");
+        const parts = [u.href, u.protocol, u.username, u.password, u.host, u.hostname, u.port,
+          u.pathname, u.search, u.hash, u.origin];
+        const relative = new URL("../d?q", "http://example.test/a/b/c").href;
+        const based = new URL("/p", new URL("http://example.test:80/x")).href;
+        return [parts, relative, based, String(u) === u.href, u.toString() === u.href,
+          JSON.stringify({ u: new URL("https://example.test") })];
+        "#,
+    );
+    assert_eq!(
+        run.call("f").unwrap(),
+        json!([
+            [
+                "https://us%20er:pw@example.test:8443/b%20c?x=1&x=2&y=%20+z#frag",
+                "https:",
+                "us%20er",
+                "pw",
+                "example.test:8443",
+                "example.test",
+                "8443",
+                "/b%20c",
+                "?x=1&x=2&y=%20+z",
+                "#frag",
+                "https://example.test:8443"
+            ],
+            "http://example.test/a/d?q",
+            "http://example.test/p",
+            true,
+            true,
+            r#"{"u":"https://example.test/"}"#
+        ])
+    );
+}
+
+#[test]
+fn text_that_is_no_url_is_a_type_error() {
+    let mut run = Run::sync(
+        Limits::default(),
+        r#"
+        const bad = [["not a url"], [""], ["/relative"], ["http://"], ["http://exa mple.test"],
+          ["x", "also bad"], ["http://example.test", "bad base"], ["http://example.test/" + "a".repeat(9000)]];
+        return [
+          bad.map((args) => { try { new URL(...args); return "parsed"; } catch (e) { return e.constructor.name; } }),
+          bad.map((args) => URL.canParse(...args)),
+          URL.canParse("http://example.test"), URL.canParse("b", "http://example.test"),
+          new URL("http://example.test/\ud800").pathname,
+        ];
+        "#,
+    );
+    assert_eq!(
+        run.call("f").unwrap(),
+        json!([
+            vec!["TypeError"; 8],
+            vec![false; 8],
+            true,
+            true,
+            "/%EF%BF%BD"
+        ])
+    );
+}
+
+#[test]
+fn query_parameters_can_be_read() {
+    let mut run = Run::sync(
+        Limits::default(),
+        r#"
+        const q = new URL("http://example.test/?x=1&x=2&y=%20+z").searchParams;
+        const seen = [];
+        q.forEach((value, name) => seen.push(name + "=" + value));
+        return [q.get("x"), q.getAll("x"), q.get("none"), q.has("y"), q.size, [...q], seen,
+          [...q.keys()], [...q.values()], q.toString(), new URLSearchParams("?a=%26").get("a")];
+        "#,
+    );
+    assert_eq!(
+        run.call("f").unwrap(),
+        json!([
+            "1",
+            ["1", "2"],
+            null,
+            true,
+            3,
+            [["x", "1"], ["x", "2"], ["y", "  z"]],
+            ["x=1", "x=2", "y=  z"],
+            ["x", "x", "y"],
+            ["1", "2", "  z"],
+            "x=1&x=2&y=++z",
+            "&"
+        ])
+    );
+}
+
+/// Nothing may look changed and stay as it was.
+#[test]
+fn changing_a_url_fails_loudly() {
+    let mut run = Run::sync(
+        Limits::default(),
+        r#"
+        const u = new URL("http://example.test/?a=1");
+        const tries = ["href", "protocol", "username", "password", "host", "hostname", "port",
+          "pathname", "search", "hash", "origin", "searchParams"].map((name) => () => { u[name] = "x"; });
+        for (const name of ["append", "set", "delete", "sort"]) tries.push(() => u.searchParams[name]("a", "2"));
+        tries.push(() => new URLSearchParams({ a: 1 }));
+        const names = tries.map((t) => { try { t(); return "ran"; } catch (e) { return e.constructor.name; } });
+        return [names.filter((n) => n !== "ScriptUnsupportedError"), u.href];
+        "#,
+    );
+    assert_eq!(
+        run.call("f").unwrap(),
+        json!([[], "http://example.test/?a=1"])
+    );
+}
+
+#[test]
+fn one_script_cannot_change_urls_for_another() {
+    let tamper = r#"
+        const tries = [
+          () => { URL.prototype.toString = () => "no"; },
+          () => Object.defineProperty(URL.prototype, "protocol", { get: () => "no:" }),
+          () => { URL.canParse = () => true; },
+          () => { globalThis.URL = null; },
+          () => { URLSearchParams.prototype.get = () => "no"; },
+        ];
+        for (const t of tries) { try { t(); } catch (e) {} }
+        JSON.parse = () => ({ protocol: "no:" });
+        String.prototype.toWellFormed = () => "no";
+        Reflect.apply = () => "no";
+        globalThis.String = () => "no";
+    "#;
+    let mut run = Run::new(
+        Limits::default(),
+        vec![unit("s", tamper)],
+        vec![function(
+            "f",
+            Mode::Transactional,
+            r#"const u = new URL("http://example.test/?a=1");
+               return [u.protocol, u.toString(), URL.canParse("x"), u.searchParams.get("a"),
+                 typeof u.io, typeof URL.io, Object.keys(u)];"#,
+        )],
+    );
+    assert_eq!(
+        run.call("f").unwrap(),
+        json!([
+            "http:",
+            "http://example.test/?a=1",
+            false,
+            "1",
+            "undefined",
+            "undefined",
+            []
+        ])
+    );
 }
