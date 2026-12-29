@@ -27,9 +27,16 @@ import {
   describeDeleteImpact,
   describeHistoryEntry,
   resolveLookupLabels,
+  reportParameterKey,
 } from './logic.js';
 import { applyLookupLabels, renderFormLayout } from './formRenderer.js';
 import { createLineGridController } from './lineGrid.js';
+import {
+  createFunctionInputs,
+  functionErrorBanner,
+  loadFunctionContract,
+  renderFunctionResult,
+} from './functionInputs.js';
 import { renderAttachmentPanel, renderEmbeddedChart } from './part2.js';
 import { RECORD_SAVED_EVENT } from './aiAssistant.js';
 
@@ -699,6 +706,121 @@ export function mountFormPage(container, context) {
     }
   }
 
+  // Shows the record as the function left it.
+  async function reloadRecord() {
+    try {
+      const loaded = await api.get(`/api/data/${encodeURIComponent(table.name)}/${encodeURIComponent(recordId)}`);
+      if (cancelled) return;
+      baseRecord = { ...loaded };
+      record = { ...loaded };
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        await router.replace(`/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`, { skipGuard: true });
+        return;
+      }
+      statusHost.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
+      return;
+    }
+    await buildLineControllers();
+    errors = [];
+    renderErrorSummary();
+    syncHeaderTitle();
+    renderForm();
+    void loadHistory();
+  }
+
+  let asking = false;
+  async function runFunction(action) {
+    if (asking) return;
+    clearNode(statusHost);
+    // A function reads the stored record, so it has to hold what is on screen.
+    if (isNew || dirty) {
+      statusHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.function.saveFirst') }));
+      return;
+    }
+    asking = true;
+    const opener = document.activeElement;
+    let contract;
+    try {
+      contract = await loadFunctionContract(action.target || action.action);
+    } catch (err) {
+      statusHost.appendChild(functionErrorBanner(err));
+      return;
+    } finally {
+      asking = false;
+    }
+    if (cancelled) return;
+
+    const id = Number(recordId);
+    const inputs = createFunctionInputs({
+      contract, tables: meta.tables || [], enums, recordId: id, idPrefix: 'dialog',
+    });
+    const problems = el('div', { role: 'alert' });
+    let running = false;
+    let close = () => {};
+    const runBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-primary',
+      'data-testid': 'function-run',
+      text: t('ui.work.part2.runAction'),
+      onClick: async () => {
+        if (running) return;
+        clearNode(problems);
+        const body = inputs.read();
+        if (!body) return;
+        running = true;
+        runBtn.disabled = true;
+        runBtn.textContent = t('ui.work.part2.actionRunning');
+        try {
+          const result = await inputs.run({ ...body, recordId: id, id });
+          running = false;
+          close('done');
+          // Not `notify`: it redraws the page, and the result would be lost.
+          await reloadRecord();
+          if (cancelled) return;
+          statusHost.appendChild(renderBanner({ type: 'success', text: t('ui.work.part2.actionDone') }));
+          statusHost.appendChild(renderFunctionResult(result));
+        } catch (err) {
+          running = false;
+          runBtn.disabled = false;
+          runBtn.textContent = t('ui.work.part2.runAction');
+          problems.appendChild(functionErrorBanner(err));
+          runBtn.focus();
+        }
+      },
+    });
+    opener?.focus?.();
+    close = openModal({
+      title: action.label || contract.label,
+      closeLabel: t('ui.common.close'),
+      body: el('div', { className: 'form-stack', 'data-testid': 'function-dialog' }, [problems, inputs.node]),
+      canClose: () => !running,
+      footer: [
+        el('button', {
+          type: 'button',
+          className: 'btn',
+          'data-testid': 'function-cancel',
+          text: t('ui.common.cancel'),
+          onClick: () => close('cancel'),
+        }),
+        runBtn,
+      ],
+    });
+    (inputs.first() || runBtn).focus();
+  }
+
+  // A report of this form's table that takes a record id gets the open record.
+  function reportHref(name) {
+    const path = `/report/${encodeURIComponent(name)}`;
+    const report = (meta.reports || []).find((r) => r && r.name === name);
+    if (isNew || report?.dataSource !== table?.name) return path;
+    const query = new URLSearchParams();
+    for (const parameter of report.parameters || []) {
+      if (parameter.field === 'id') query.set(reportParameterKey(parameter), recordId);
+    }
+    return query.size ? `${path}?${query}` : path;
+  }
+
   // Quiet actions first; Save closes the row and Delete stands apart from it.
   const mainActions = [
     el('a', {
@@ -709,11 +831,18 @@ export function mountFormPage(container, context) {
     }),
     ...((form.actions || []).filter((a) => !a.hidden).map((a) => {
       const target = a.target || a.action || '';
-      const href = a.type === 'report'
-        ? `/report/${encodeURIComponent(target)}`
-        : `/action/${encodeURIComponent(target)}`;
+      if (a.type !== 'report') {
+        return el('button', {
+          type: 'button',
+          className: 'btn btn-quiet btn-sm',
+          disabled: a.disabled === true,
+          'data-testid': `form-action-${target}`,
+          text: a.label || target,
+          onClick: () => void runFunction(a),
+        });
+      }
       return el('a', {
-        href,
+        href: reportHref(target),
         className: 'btn btn-quiet btn-sm',
         'data-nav': 'true',
         text: a.label || target,

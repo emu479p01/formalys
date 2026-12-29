@@ -304,11 +304,21 @@ pub(crate) fn check_filter(
 /// What a program needs to call a function. Never its code.
 pub(crate) fn contract(registry: &Registry, name: &str) -> ApiResult<Value> {
     let function = registry.function(name).ok_or_else(ApiError::not_found)?;
+    let mut parameters = json!(function.parameters.clone().unwrap_or_default());
+    for parameter in parameters.as_array_mut().into_iter().flatten() {
+        // The choices of an enum, which no table of the caller may carry.
+        if let Some(entry) = parameter["enumName"]
+            .as_str()
+            .and_then(|name| registry.enum_def(name))
+        {
+            parameter["values"] = json!(entry.values);
+        }
+    }
     Ok(json!({
         "name": function.name,
         "label": function.label.as_deref().unwrap_or(&function.name),
         "mode": function.execution_mode.as_deref().unwrap_or("transactional"),
-        "parameters": function.parameters.clone().unwrap_or_default(),
+        "parameters": parameters,
         "recordTable": function.record_table,
         "query": function.query,
         "imageInput": function.image_input,
