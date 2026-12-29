@@ -283,6 +283,22 @@ def check_designer_rail(page, origin):
             page.get_by_test_id("nav-toggle").click()
         marked(False)
 
+    # A resize that closes the menu takes its mark along, in both directions.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(f"{origin}/designer/app/sales/model/core/table/SALES_Order")
+    page.get_by_test_id("designer-tree").wait_for(state="attached", timeout=10000)
+    app.click()
+    marked(True)
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(page.get_by_test_id("nav-panel")).to_be_hidden()
+    marked(False)
+    page.get_by_test_id("nav-toggle").click()
+    app.click()
+    marked(True)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(page.get_by_test_id("nav-panel")).to_be_hidden()
+    marked(False)
+
     # A work page keeps its look: the app is the current place.
     page.set_viewport_size({"width": 1440, "height": 900})
     page.goto(address)

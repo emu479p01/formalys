@@ -1237,3 +1237,35 @@ async fn a_refused_script_draft_names_only_the_tokens_own_code() {
     assert!(body.to_string().contains("SALES_Rules"), "{body}");
     assert!(!body.to_string().contains("HIDDEN"), "{body}");
 }
+
+/// Stored code that no longer loads stops an approval. Only the Master Admin is told
+/// which script and line that is.
+#[tokio::test]
+async fn a_refused_script_at_approval_is_explained_to_the_master_admin_only() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(2, &["sales"], &["inspect", "propose"]).await;
+    let id = h
+        .submit(&token, vec![enumeration("sales", "SALES_One")])
+        .await;
+    let broken = json!({"kind":"script","name":"HIDDEN_Rules","app":"hidden","model":"Base",
+        "layer":"DEV","code":"const a = 1;\nprocess.x;"});
+    h.db()
+        .execute(
+            "INSERT INTO FW_Artifact(kind,name,app,model,json) VALUES('script','HIDDEN_Rules','hidden','Base',?1)",
+            params![broken.to_string()],
+        )
+        .unwrap();
+    let (status, body) = h.approve(2, id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "script", "{body}");
+    assert_eq!(body["error"], "Executable metadata failed validation");
+
+    let (status, body) = h.approve(1, id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "script", "{body}");
+    let message = body["error"].as_str().unwrap();
+    assert!(
+        message.contains("HIDDEN_Rules") && message.contains("line 2"),
+        "{message}"
+    );
+}

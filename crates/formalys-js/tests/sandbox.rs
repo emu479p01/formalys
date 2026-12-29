@@ -817,3 +817,68 @@ fn reserved_words_as_identifiers_are_still_refused() {
         );
     }
 }
+
+#[test]
+fn a_query_parameter_can_be_asked_for_with_its_value() {
+    let mut run = Run::sync(
+        Limits::default(),
+        r#"
+        const q = new URLSearchParams("a=1&a=2&b=&c=undefined");
+        return [q.has("a", "2"), q.has("a", 1), q.has("a", "3"), q.has("b", ""), q.has("x", ""),
+          q.has("a", undefined), q.has("x", undefined), q.has("c", undefined), q.has("b", null)];
+        "#,
+    );
+    assert_eq!(
+        run.call("f").unwrap(),
+        json!([true, true, false, true, false, true, false, true, false])
+    );
+}
+
+#[test]
+fn the_parameters_of_a_url_may_be_longer_than_the_url_the_script_gave() {
+    let mut run = Run::sync(
+        Limits::default(),
+        r#"
+        const u = new URL("http://example.test/?a=" + "é".repeat(4000));
+        let given;
+        try { new URLSearchParams(u.search); given = "read"; } catch (e) { given = e.constructor.name; }
+        return [u.search.length > 8192, u.searchParams.get("a").length, given];
+        "#,
+    );
+    assert_eq!(run.call("f").unwrap(), json!([true, 4000, "TypeError"]));
+}
+
+#[test]
+fn template_text_and_numbers_ending_in_a_dot_are_checked_as_the_language_reads_them() {
+    for code in [
+        "const x = 1; return `The import failed: ${x}`;",
+        "return `process ${'require'} fetch \\` \\${process} $ { module }`;",
+        "return `a ${ `b ${ { k: `eval` }.k } process` } fetch`;",
+        "return `${1}process${2}`;",
+        "const row = { a: `x`, process: 1 }; return row.process + `y`.length;",
+        "return 1..toString() + 1.5.toString() + 1.0.valueOf();",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+    for (code, line, name) in [
+        ("return `text ${process}`;", 1, "process"),
+        ("return `a ${ `b ${ fetch('x') }` }`;", 1, "fetch"),
+        ("return `${ { a: {} }.a }${ require }`;", 1, "require"),
+        ("return `http://example.test/${process.env}`;", 1, "process"),
+        ("return `${...process}`;", 1, "process"),
+        (
+            "const s = `one\ntwo\n${1}\n`;\nreturn process;",
+            5,
+            "process",
+        ),
+        ("const n = 1.\nprocess.exit(n);", 2, "process"),
+        ("const n = 1_000.\nfetch(n);", 2, "fetch"),
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains(&format!("line {line}: {name}")),
+            "{code}: {errors:?}"
+        );
+    }
+}
