@@ -252,6 +252,44 @@ def check_drawer(page, origin, width, height):
     shot(page, f"list-long-th-{width}")
 
 
+def check_designer_rail(page, origin):
+    """In the Designer one entry is the current place; an app whose menu is open is marked quietly."""
+    address = f"{origin}/app/sales/form/SALES_Form0"
+    active = page.locator(".nav-rail .rail-btn.is-active")
+    app = page.get_by_test_id("rail-app-sales")
+
+    def marked(open_menu):
+        expect(active).to_have_count(1)
+        expect(active).to_have_attribute("data-testid", "rail-designer")
+        expect(page.get_by_test_id("rail-designer")).to_have_attribute("aria-current", "page")
+        expect(app).to_have_attribute("aria-pressed", "true" if open_menu else "false")
+        expect(page.locator(".nav-rail .rail-btn.is-open")).to_have_count(1 if open_menu else 0)
+        assert app.get_attribute("aria-current") is None
+
+    for width, height in ((1440, 900), (1024, 720), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto(f"{origin}/designer/app/sales/model/core/table/SALES_Order")
+        page.get_by_test_id("designer-tree").wait_for(state="attached", timeout=10000)
+        if width < 900:
+            page.get_by_test_id("nav-toggle").click()
+        marked(False)
+        shot(page, f"designer-rail-{width}")
+        app.click()
+        marked(True)
+        expect(page.get_by_test_id("app-nav-section")).to_be_visible()
+        shot(page, f"designer-rail-menu-{width}")
+        page.keyboard.press("Escape")
+        if width < 900:
+            page.get_by_test_id("nav-toggle").click()
+        marked(False)
+
+    # A work page keeps its look: the app is the current place.
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(address)
+    expect(app).to_have_class(re.compile(r"\bis-active\b"))
+    expect(app).to_have_attribute("aria-pressed", "true")
+
+
 def check_areas(page, origin, ids):
     """Home, Settings, Designer and a form, at desktop and phone width."""
     for width, height in ((1440, 900), (390, 844)):
@@ -408,6 +446,7 @@ def main():
                 print(f"  PASS drawer {width}")
             check_thai(page, origin)
             print("  PASS thai")
+            check_designer_rail(page, origin)
             check_areas(page, origin, ids)
             print("  PASS areas")
             check_favourite(page, origin)
