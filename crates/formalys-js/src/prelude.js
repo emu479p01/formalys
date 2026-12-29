@@ -97,14 +97,17 @@
     throw new ScriptUnsupportedError(`${what} cannot be changed in the isolated script runtime; build a new URL`);
   };
 
+  // Marks the query of a parsed URL, which the script did not write: encoding may
+  // have made it longer than the limit for text a script supplies.
+  const PARSED = Symbol('parsed');
   class URLSearchParams {
     #pairs;
     #text;
-    constructor(init = '') {
+    constructor(init = '', origin) {
       if (typeof init !== 'string') {
         throw new ScriptUnsupportedError('URLSearchParams takes a query string in the isolated script runtime');
       }
-      const { pairs, text } = parse(io.query(urlText(init)));
+      const { pairs, text } = parse(io.query(origin === PARSED ? init : urlText(init)));
       this.#pairs = pairs;
       this.#text = text;
     }
@@ -120,7 +123,13 @@
       for (const pair of this.#pairs) if (pair[0] === key) out[out.length] = pair[1];
       return out;
     }
-    has(name) { return this.get(name) !== null; }
+    has(name, value) {
+      if (value === undefined) return this.get(name) !== null;
+      const key = Str(name);
+      const wanted = Str(value);
+      for (const pair of this.#pairs) if (pair[0] === key && pair[1] === wanted) return true;
+      return false;
+    }
     *entries() { for (const [name, value] of this.#pairs) yield [name, value]; }
     *keys() { for (const [name] of this.#pairs) yield name; }
     *values() { for (const [, value] of this.#pairs) yield value; }
@@ -158,7 +167,7 @@
     get pathname() { return this.#parts.pathname; }
     get search() { return this.#parts.search; }
     get hash() { return this.#parts.hash; }
-    get searchParams() { return this.#query ??= new URLSearchParams(this.#parts.search); }
+    get searchParams() { return this.#query ??= new URLSearchParams(this.#parts.search, PARSED); }
     set href(_) { readOnly('URL.href'); }
     set origin(_) { readOnly('URL.origin'); }
     set protocol(_) { readOnly('URL.protocol'); }
@@ -454,12 +463,38 @@
     loadErrors.push({ kind, name: unit.name, error: `${label} '${unit.name}': ${message}` });
   };
 
+  // The tokens of the code, without comments. The literal text of a template
+  // string is skipped; the code inside `${...}` is kept.
+  function codeTokens(code) {
+    const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|\d[\d_]*(?:\.\d[\d_]*|\.)?|[^\s]/g;
+    // The rest of a template's text, up to its end or the next substitution.
+    const text = /(?:\\[\s\S]|\$(?!\{)|[^\\`$])*(`|\$\{)/y;
+    const braces = []; // for each open brace: does it close a substitution?
+    const source = [];
+    let match;
+    while ((match = tokens.exec(code))) {
+      const token = match[0];
+      if (token.startsWith('//') || token.startsWith('/*')) continue;
+      if (token === '{') braces.push(false);
+      const resumes = token === '}' && braces.pop();
+      if (resumes) match[0] = '`';
+      source.push(match);
+      if (token !== '`' && !resumes) continue;
+      text.lastIndex = tokens.lastIndex;
+      const end = text.exec(code)?.[1];
+      // A backtick that nothing closes is not a template: leave what follows.
+      if (!end) continue;
+      if (end === '${') braces.push(true);
+      tokens.lastIndex = text.lastIndex;
+    }
+    return source;
+  }
+
   // Product programs reject unsupported integrations at publication. Strip
   // comments and quoted strings before scanning, preserving source line offsets.
   function checkSource(unit) {
     if (!program.authorizeCreate) return;
-    const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|[^\s]/g;
-    const source = Array.from(unit.code.matchAll(tokens)).filter(([text]) => !text.startsWith('//') && !text.startsWith('/*'));
+    const source = codeTokens(unit.code);
     const forbidden = new Set(['require', 'process', 'module', 'exports', 'import', 'fetch', 'XMLHttpRequest',
       'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'TextEncoder',
       'TextDecoder', 'structuredClone', 'crypto', 'eval', 'Function', 'globalThis']);
