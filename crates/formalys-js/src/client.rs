@@ -111,7 +111,39 @@ pub struct Worker {
     dead: bool,
     /// Rows written during this request, keyed by table, id and row version:
     /// a fingerprint of the row before and after that write.
-    pub writes: std::collections::HashMap<(String, i64, i64), (u64, u64)>,
+    pub writes: Journal,
+}
+
+type Row = (String, i64, i64);
+
+/// The writes of one request. A rolled back level takes its entries with it.
+#[derive(Default)]
+pub struct Journal {
+    entries: std::collections::HashMap<Row, (u64, u64)>,
+    undo: Vec<(Row, Option<(u64, u64)>)>,
+    /// Where each open script transaction began.
+    levels: Vec<usize>,
+}
+
+impl Journal {
+    pub fn insert(&mut self, row: Row, fingerprints: (u64, u64)) {
+        let before = self.entries.insert(row.clone(), fingerprints);
+        self.undo.push((row, before));
+    }
+
+    pub fn get(&self, row: &Row) -> Option<&(u64, u64)> {
+        self.entries.get(row)
+    }
+
+    fn rewind(&mut self, to: usize) {
+        while self.undo.len() > to {
+            match self.undo.pop() {
+                Some((row, Some(before))) => self.entries.insert(row, before),
+                Some((row, None)) => self.entries.remove(&row),
+                None => None,
+            };
+        }
+    }
 }
 
 /// Largest script program the worker accepts.
@@ -409,6 +441,7 @@ impl Worker {
         match op {
             "tts.begin" => {
                 host.begin()?;
+                self.writes.levels.push(self.writes.undo.len());
                 self.running.as_mut().expect("running").open += 1;
                 Ok(Value::Null)
             }
@@ -417,6 +450,12 @@ impl Worker {
                     return Err(self.kill(fatal("ProtocolError", "unbalanced transaction")));
                 }
                 running.open -= 1;
+                let began = self.writes.levels.pop();
+                if op == "tts.rollback"
+                    && let Some(began) = began
+                {
+                    self.writes.rewind(began);
+                }
                 if op == "tts.commit" {
                     host.commit()?;
                 } else {
@@ -435,7 +474,15 @@ impl Worker {
                 "services are only available in async functions, outside transactions",
             )),
             "authorizeRead" | "authorizeCreate" | "insert" | "update" | "delete" | "query"
-            | "count" | "existsBeyond" | "http" | "email" => host.call(self, op, params),
+            | "count" | "existsBeyond" | "http" | "email" => {
+                // A refused write is rolled back, with what its handlers wrote.
+                let began = self.writes.undo.len();
+                let reply = host.call(self, op, params);
+                if reply.is_err() {
+                    self.writes.rewind(began);
+                }
+                reply
+            }
             _ => Err(self.kill(fatal("ProtocolError", "unknown host operation"))),
         }
     }

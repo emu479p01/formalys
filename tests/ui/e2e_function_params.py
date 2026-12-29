@@ -46,6 +46,7 @@ def publish(page):
             {"name": "reason", "type": "string", "label": "Reason"},
             {"name": "total", "type": "int", "label": "Total", "default": 0},
             {"name": "closed", "type": "boolean", "label": "Closed", "default": False},
+            {"name": "parent", "type": "reference", "label": "Parent", "reference": {"table": "SALES_Request"}},
         ]},
         function("SALES_Submit", "Submit request",
                  "ctx.find('SALES_Request', args.recordId).set('state', 'submitted').update();"
@@ -211,6 +212,59 @@ def main():
             page.wait_for_function("() => document.querySelector('[data-testid=\"action-result\"]')?.textContent.includes('Alpha')")
             assert posts[-1][1] == {"query": {"filters": [{"field": "title", "op": "LIKE", "value": "Al%"}]}}, posts[-1]
             shot(page, "page-query-en")
+
+            # A reference typed but not chosen is marked, and nothing is sent.
+            before = len(posts)
+            page.get_by_test_id("query-remove").click()
+            page.get_by_test_id("query-add").click()
+            page.get_by_test_id("query-field").select_option("parent")
+            page.get_by_test_id("query-value").fill("Alp")
+            page.get_by_test_id("action-run-btn").click()
+            page.get_by_text("Choose a record from the list for Parent, or clear the box.").wait_for()
+            assert len(posts) == before, posts[before:]
+
+            # Yes and no are chosen and sent as booleans, also in a list.
+            for op, choice, expected in (("=", "false", False), ("IN", ["true", "false"], [True, False])):
+                page.get_by_test_id("query-remove").click()
+                page.get_by_test_id("query-add").click()
+                page.get_by_test_id("query-field").select_option("closed")
+                page.get_by_test_id("query-op").select_option(op)
+                page.get_by_test_id("query-value").select_option(choice)
+                with page.expect_response(lambda r: r.url.endswith("/api/action/SALES_Find")) as ran:
+                    page.get_by_test_id("action-run-btn").click()
+                assert ran.value.status == 200, ran.value.text()
+                assert posts[-1][1]["query"]["filters"][0]["value"] == expected, posts[-1]
+
+            # Typed while the dialog was on its way: nothing opens, the text stays.
+            held = []
+            contract = "**/api/action/SALES_Submit"
+            open_record(1)
+            page.route(contract, lambda route: held.append(route))
+            before = len(posts)
+            with page.expect_request(contract):
+                button("SALES_Submit").click()
+            page.get_by_test_id("field-input-title").fill("Typed meanwhile")
+            held.pop().continue_()
+            page.get_by_text("Save the record first.").wait_for()
+            assert dialog.count() == 0 and len(posts) == before
+            assert page.get_by_test_id("field-input-title").input_value() == "Typed meanwhile"
+            page.unroute(contract)
+
+            # From Run until the record is shown again the form takes no input.
+            inert = "() => !!document.querySelector('[data-testid=\"field-input-title\"]').closest('[inert]')"
+            open_record(1)
+            record = "**/api/data/SALES_Request/1"
+            page.route(record, lambda route: held.append(route))
+            button("SALES_Submit").click()
+            run.wait_for()
+            assert not page.evaluate(inert)
+            with page.expect_request(record):
+                run.click()
+            assert page.evaluate(inert) and dialog.count() == 1
+            held.pop().continue_()
+            page.get_by_test_id("action-result").wait_for()
+            assert dialog.count() == 0 and not page.evaluate(inert)
+            page.unroute(record)
 
             # Phone width, both languages.
             page.set_viewport_size({"width": 390, "height": 844})

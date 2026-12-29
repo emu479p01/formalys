@@ -1962,8 +1962,11 @@ fn validate_function_inputs(
             } else {
                 &parameter.kind
             };
-            if params::check_typed(value_kind, &allowed, default).is_err() {
-                refuse("has a default that does not fit its type", errors);
+            if let Err(reason) = params::check_typed(value_kind, &allowed, default) {
+                refuse(
+                    &format!("has a default that does not fit: it {reason}"),
+                    errors,
+                );
             }
         }
     }
@@ -1991,19 +1994,14 @@ fn validate_function_inputs(
             ));
         }
         // Without a value only the field and the operator are checked.
-        let stand_in = serde_json::json!([]);
-        let value = match &filter.value {
-            Some(value) => Some(value),
-            None if filter.op == "IN" => {
-                if table.fields.iter().any(|field| field.name == filter.field) {
-                    continue;
-                }
-                Some(&stand_in)
+        let checked = match &filter.value {
+            Some(value) => {
+                params::check_filter(&choices, &table, &filter.field, &filter.op, Some(value))
+                    .map(drop)
             }
-            None => None,
+            None => params::check_filter_field(&table, &filter.field, &filter.op).map(drop),
         };
-        if let Err(error) = params::check_filter(&choices, &table, &filter.field, &filter.op, value)
-        {
+        if let Err(error) = checked {
             errors.push(err(kind, name, format!("{name}: query: {}", error.message)));
         }
     }

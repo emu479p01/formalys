@@ -393,7 +393,7 @@ export function mountFormPage(container, context) {
   }
 
   async function saveRecord() {
-    if (saving) return;
+    if (saving || running) return;
     clearNode(statusHost);
     const { errors: found } = validateRecord({ table, record, createMode: isNew, locale, t });
     errors = found;
@@ -730,12 +730,20 @@ export function mountFormPage(container, context) {
   }
 
   let asking = false;
+  // From Run until the record is shown again the form takes no input.
+  let running = false;
+  function setRunning(on) {
+    running = on;
+    for (const node of [formHost, extrasHost]) node.inert = on;
+  }
+  const saveFirst = () => renderBanner({ type: 'warning', text: t('ui.work.function.saveFirst') });
+
   async function runFunction(action) {
     if (asking) return;
     clearNode(statusHost);
     // A function reads the stored record, so it has to hold what is on screen.
     if (isNew || dirty) {
-      statusHost.appendChild(renderBanner({ type: 'warning', text: t('ui.work.function.saveFirst') }));
+      statusHost.appendChild(saveFirst());
       return;
     }
     asking = true;
@@ -750,13 +758,17 @@ export function mountFormPage(container, context) {
       asking = false;
     }
     if (cancelled) return;
+    // The person may have typed while the contract was on its way.
+    if (dirty) {
+      statusHost.appendChild(saveFirst());
+      return;
+    }
 
     const id = Number(recordId);
     const inputs = createFunctionInputs({
       contract, tables: meta.tables || [], enums, recordId: id, idPrefix: 'dialog',
     });
     const problems = el('div', { role: 'alert' });
-    let running = false;
     let close = () => {};
     const runBtn = el('button', {
       type: 'button',
@@ -768,20 +780,25 @@ export function mountFormPage(container, context) {
         clearNode(problems);
         const body = inputs.read();
         if (!body) return;
-        running = true;
+        if (dirty) {
+          problems.appendChild(saveFirst());
+          return;
+        }
+        setRunning(true);
         runBtn.disabled = true;
         runBtn.textContent = t('ui.work.part2.actionRunning');
         try {
           const result = await inputs.run({ ...body, recordId: id, id });
-          running = false;
-          close('done');
-          // Not `notify`: it redraws the page, and the result would be lost.
+          // The dialog stays until the record is shown, so nothing is typed
+          // into values that are about to be replaced.
           await reloadRecord();
+          setRunning(false);
+          close('done');
           if (cancelled) return;
           statusHost.appendChild(renderBanner({ type: 'success', text: t('ui.work.part2.actionDone') }));
           statusHost.appendChild(renderFunctionResult(result));
         } catch (err) {
-          running = false;
+          setRunning(false);
           runBtn.disabled = false;
           runBtn.textContent = t('ui.work.part2.runAction');
           problems.appendChild(functionErrorBanner(err));

@@ -399,6 +399,11 @@ async fn publication_checks_the_definition_and_the_form_button() {
         json!({"query":{"table":"SALES_Order","filters":[{"field":"nope","op":"="}]}}),
         json!({"query":{"table":"SALES_Order","filters":[{"field":"pin","op":"="}]}}),
         json!({"query":{"table":"SALES_Order","filters":[{"field":"total","op":"=","locked":true}]}}),
+        json!({"query":{"table":"SALES_Order","filters":[{"field":"pin","op":"IN"}]}}),
+        json!({"query":{"table":"SALES_Order","filters":[{"field":"nope","op":"IN"}]}}),
+        json!({"query":{"table":"SALES_Order","filters":[{"field":"total","op":"=","value":9007199254740993u64}]}}),
+        json!({"query":{"table":"SALES_Order","filters":[{"field":"total","op":"IN","value":[1,-9007199254740993i64]}]}}),
+        json!({"parameters":[{"name":"a","type":"int","default":9007199254740992u64}]}),
     ];
     for (index, mut body) in bad.into_iter().enumerate() {
         body["code"] = json!("return 1;");
@@ -563,4 +568,100 @@ async fn the_script_query_applies_the_caller_rights_and_takes_more_conditions() 
         "{}",
         String::from_utf8_lossy(&refused.body)
     );
+}
+
+#[tokio::test]
+async fn a_whole_number_outside_the_safe_range_is_refused() {
+    let (_dir, app, owner) = site("params-range").await;
+    let big = 9_007_199_254_740_992_u64;
+    let range = "is outside the supported number range";
+    for (args, label) in [
+        (json!({"id":1,"reason":"a","count":big}), "count"),
+        (
+            json!({"id":1,"reason":"a","count":"-9007199254740992"}),
+            "count",
+        ),
+        (json!({"id":1,"reason":"a","state":big}), "state"),
+        (json!({"id":1,"reason":"a","customer":big}), "Customer"),
+    ] {
+        refused(
+            &app,
+            &owner,
+            "SALES_Decide",
+            args,
+            &format!("{label} {range}"),
+        )
+        .await;
+    }
+    let query = json!({"query":{"filters":[{"field":"total","op":"IN","value":[1,big]}]}});
+    refused(&app, &owner, "SALES_Find", query, &format!("total {range}")).await;
+    let got = run(
+        &app,
+        &owner,
+        "SALES_Decide",
+        json!({"id":1,"reason":"a","count":big - 1}),
+    )
+    .await;
+    assert_eq!(got["count"], json!(big - 1));
+}
+
+#[tokio::test]
+async fn labels_follow_the_language_of_the_person() {
+    let (_dir, app, owner) = site("params-words").await;
+    publish(&app, &owner, artifact("function", "SALES_Words", json!({"label":"Words","code":"return 1;",
+        "parameters":[{"name":"state","label":"State","help":"Pick","type":"enum","enumName":"SALES_State"}]}))).await;
+    publish(
+        &app,
+        &owner,
+        artifact(
+            "translation",
+            "SALES_Thai",
+            json!({"locale":"th","resources":{
+        "function.SALES_Words.label":"คำ",
+        "function.SALES_Words.parameter.state.label":"สถานะ",
+        "function.SALES_Words.parameter.state.help":"เลือก",
+        "enum.SALES_State.value.Open.label":"เปิด"}}),
+        ),
+    )
+    .await;
+    let words = || async {
+        send(
+            &app,
+            "GET",
+            "/api/action/SALES_Words",
+            None,
+            Some(&owner),
+            None,
+        )
+        .await
+        .json()
+    };
+    let english = words().await;
+    assert_eq!(
+        (&english["label"], &english["parameters"][0]["help"]),
+        (&json!("Words"), &json!("Pick"))
+    );
+    let changed = send(
+        &app,
+        "PATCH",
+        "/api/me/locale",
+        Some(json!({"locale":"th"})),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert!(
+        changed.status.is_success(),
+        "{}",
+        String::from_utf8_lossy(&changed.body)
+    );
+    let thai = words().await;
+    assert_eq!(thai["label"], "คำ");
+    let parameter = &thai["parameters"][0];
+    assert_eq!(
+        (&parameter["label"], &parameter["help"]),
+        (&json!("สถานะ"), &json!("เลือก"))
+    );
+    assert_eq!(parameter["values"][0]["label"], "เปิด");
+    assert_eq!(parameter["values"][1]["name"], "Done");
 }

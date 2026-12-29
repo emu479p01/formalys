@@ -5,7 +5,10 @@ use crate::{
     access::{ActorVia, Environment, PolicyGrants},
     data::{DataError, DataPolicy, Engine, open_crypto, record},
     http::error::{ApiError, ApiResult},
-    meta::{FieldMeta, FunctionMeta, FunctionParameter, Registry, TableMeta, is_system_field},
+    meta::{
+        FieldMeta, FunctionMeta, FunctionParameter, LocaleResolver, Registry, TableMeta,
+        is_system_field,
+    },
 };
 use axum::http::StatusCode;
 use rusqlite::Connection;
@@ -15,6 +18,9 @@ use std::path::Path;
 pub(crate) const OPERATORS: [&str; 8] = ["=", "!=", ">", ">=", "<", "<=", "LIKE", "IN"];
 const MAX_FILTERS: usize = 20;
 const MAX_LIST: usize = 200;
+/// The largest whole number a script and a browser hold exactly.
+const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+const OUT_OF_RANGE: &str = "is outside the supported number range";
 
 /// Who a call is for. The function's own rights are checked before this.
 pub(crate) struct Subject<'a> {
@@ -188,7 +194,7 @@ fn record_id(args: &Map<String, Value>) -> ApiResult<Option<i64>> {
         let id = value
             .as_i64()
             .or_else(|| value.as_str()?.parse().ok())
-            .filter(|id| (1..=9_007_199_254_740_991).contains(id))
+            .filter(|id| (1..=SAFE_INTEGER).contains(id))
             .ok_or_else(|| refused(format!("{key} must be a record id")))?;
         if found.is_some_and(|other| other != id) {
             return Err(refused("recordId and id name different records"));
@@ -241,7 +247,27 @@ pub(crate) fn check_typed(
         field_type: kind.into(),
         ..FieldMeta::default()
     };
-    let converted = record::coerce(&field, value).map_err(|_| reason)?;
+    let whole = matches!(kind, "int" | "enum" | "reference");
+    let converted = record::coerce(&field, value).map_err(|_| {
+        // Digits too long for any integer type are still a whole number.
+        let digits = value.as_u64().is_some()
+            || value.as_str().is_some_and(|text| {
+                let text = text.strip_prefix('-').unwrap_or(text);
+                !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+            });
+        if whole && digits {
+            OUT_OF_RANGE
+        } else {
+            reason
+        }
+    })?;
+    if whole
+        && converted
+            .as_i64()
+            .is_some_and(|number| !(-SAFE_INTEGER..=SAFE_INTEGER).contains(&number))
+    {
+        return Err(OUT_OF_RANGE);
+    }
     let fits = match kind {
         "date" => converted.as_str().is_some_and(record::valid_date),
         "enum" => converted
@@ -253,13 +279,12 @@ pub(crate) fn check_typed(
     if fits { Ok(converted) } else { Err(reason) }
 }
 
-pub(crate) fn check_filter(
-    enums: &dyn Fn(&str) -> Vec<i64>,
-    table: &TableMeta,
+/// That the field exists, may be filtered, and takes the operator.
+pub(crate) fn check_filter_field<'a>(
+    table: &'a TableMeta,
     field: &str,
     op: &str,
-    value: Option<&Value>,
-) -> ApiResult<Value> {
+) -> ApiResult<Option<&'a FieldMeta>> {
     let meta = table.fields.iter().find(|item| item.name == field);
     if meta.is_none() && !is_system_field(field) && field != "id" {
         return Err(refused("query uses an unknown field"));
@@ -270,6 +295,17 @@ pub(crate) fn check_filter(
     if !OPERATORS.contains(&op) {
         return Err(refused(format!("{field}: unsupported operator")));
     }
+    Ok(meta)
+}
+
+pub(crate) fn check_filter(
+    enums: &dyn Fn(&str) -> Vec<i64>,
+    table: &TableMeta,
+    field: &str,
+    op: &str,
+    value: Option<&Value>,
+) -> ApiResult<Value> {
+    let meta = check_filter_field(table, field, op)?;
     let kind = match meta {
         _ if op == "LIKE" => "string",
         Some(meta) => meta.field_type.as_str(),
@@ -301,9 +337,15 @@ pub(crate) fn check_filter(
     Ok(json!({"field": field, "op": op, "value": value}))
 }
 
-/// What a program needs to call a function. Never its code.
-pub(crate) fn contract(registry: &Registry, name: &str) -> ApiResult<Value> {
+/// What a program needs to call a function. Never its code. With a `locale` the
+/// texts a person reads are in that language, otherwise as stored.
+pub(crate) fn contract(registry: &Registry, name: &str, locale: Option<&str>) -> ApiResult<Value> {
     let function = registry.function(name).ok_or_else(ApiError::not_found)?;
+    let resolver = LocaleResolver::new(registry);
+    let words = |key: String, app: Option<&str>| {
+        locale.and_then(|locale| resolver.resolve(&key, app, locale))
+    };
+    let app = function.app.as_deref();
     let mut parameters = json!(function.parameters.clone().unwrap_or_default());
     for parameter in parameters.as_array_mut().into_iter().flatten() {
         // The choices of an enum, which no table of the caller may carry.
@@ -311,12 +353,28 @@ pub(crate) fn contract(registry: &Registry, name: &str) -> ApiResult<Value> {
             .as_str()
             .and_then(|name| registry.enum_def(name))
         {
-            parameter["values"] = json!(entry.values);
+            let mut values = json!(entry.values);
+            for value in values.as_array_mut().into_iter().flatten() {
+                let item = value["name"].as_str().unwrap_or_default();
+                let key = format!("enum.{}.value.{item}.label", entry.name);
+                if let Some(label) = words(key, entry.app.as_deref()) {
+                    value["label"] = json!(label);
+                }
+            }
+            parameter["values"] = values;
+        }
+        for text in ["label", "help"] {
+            let item = parameter["name"].as_str().unwrap_or_default();
+            let key = format!("function.{name}.parameter.{item}.{text}");
+            if let Some(translated) = words(key, app) {
+                parameter[text] = json!(translated);
+            }
         }
     }
     Ok(json!({
         "name": function.name,
-        "label": function.label.as_deref().unwrap_or(&function.name),
+        "label": words(format!("function.{name}.label"), app)
+            .unwrap_or_else(|| function.label.clone().unwrap_or_else(|| function.name.clone())),
         "mode": function.execution_mode.as_deref().unwrap_or("transactional"),
         "parameters": parameters,
         "recordTable": function.record_table,
