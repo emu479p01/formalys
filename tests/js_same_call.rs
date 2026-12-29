@@ -340,3 +340,27 @@ return { late, rows: rows() };";
     // What the script set stays in its object and is written by its next update.
     assert_eq!(got["rows"], json!([["x", "last", 9]]));
 }
+
+#[tokio::test]
+async fn an_object_loaded_by_a_handler_of_a_failed_insert_never_removes_another_row() {
+    let rules = "kernel.events.on('SALES_Order', 'onInserted', (e) => {
+  if (e.record.get('title') !== 'a') return;
+  e.ctx.seen = e.ctx.find('SALES_Order', e.record.id);
+  throw new Error('no');
+});";
+    let code = "try { ctx.newRecord('SALES_Order', { title: 'a' }).insert(); } catch (e) {}
+const b = ctx.newRecord('SALES_Order', { title: 'b' }).insert();
+let message = null;
+try { ctx.seen.delete(); } catch (e) { message = e.message; }
+return { same: ctx.seen.id === b.id, message, left: ctx.select('SALES_Order').toArray().length };";
+    let (_dir, app, owner) = site(
+        "failed-insert-handler",
+        rules,
+        &[("SALES_Try", "transactional", code)],
+    )
+    .await;
+    let got = ok(&call(&app, &owner, "SALES_Try", json!({})).await);
+    assert_eq!(got["same"], true, "the next insert takes the id again");
+    assert_eq!(got["message"], GONE);
+    assert_eq!(got["left"], 1);
+}

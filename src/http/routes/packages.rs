@@ -1,8 +1,8 @@
 //! Metadata package export/import and vendor licence administration.
 use super::designer::{load_registry, may_change, preview_for, refusal, still_signed_in, store};
 use crate::access::DesignChange;
-use crate::auth::Caller;
 use crate::auth::recheck::{Need, write_tx};
+use crate::auth::{Caller, SessionBinding};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::limits::METADATA_PACKAGE;
 use crate::http::state::AppState;
@@ -14,7 +14,7 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -440,6 +440,7 @@ fn assert_placement(artifact: &Value) -> ApiResult<()> {
 async fn import_preview(
     State(state): State<AppState>,
     caller: Caller,
+    session: Option<Extension<SessionBinding>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
@@ -453,7 +454,7 @@ async fn import_preview(
     let db_state = state.clone();
     checked(&state, move |db, checks| {
             let mut caller = caller.clone();
-            still_signed_in(db, &mut caller, checks)?;
+            still_signed_in(db, &mut caller, session.as_ref(), checks)?;
             if !caller.is_owner
                 && !crate::access::has_any_customize(db, caller.account_id, false)
             {

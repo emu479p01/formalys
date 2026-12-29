@@ -107,6 +107,12 @@ fn apply(app: &axum::Router, owner: &str, previewed: &Reply) -> tokio::task::Joi
     )
 }
 
+async fn replace(app: &axum::Router, owner: &str, artifact: Value) {
+    let path = "/api/designer/artifacts/script/SALES_Rules?app=sales&model=Base";
+    let reply = send(app, "PUT", path, Some(artifact), Some(owner), None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+}
+
 async fn saves(app: &axum::Router, owner: &str) {
     let saved = tokio::time::timeout(
         Duration::from_secs(4),
@@ -194,6 +200,61 @@ async fn a_right_lost_during_the_check_of_a_confirmation_applies_nothing() {
     held.release.send(()).unwrap();
     let reply = applied.await.unwrap();
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.json());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_during_the_check_of_a_confirmation_applies_nothing() {
+    let (dir, app, owner) = site("check-apply-sign-out").await;
+    let previewed = preview(&app, &owner).await.await.unwrap();
+    let held = Held::next_check(&dir);
+    let applied = apply(&app, &owner, &previewed);
+    held.wait().await;
+    let out = post(&app, &owner, "/api/logout", json!({})).await.unwrap();
+    assert!(out.status.is_success(), "{}", out.status);
+    held.release.send(()).unwrap();
+    let reply = applied.await.unwrap();
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.json());
+    let db = rusqlite::Connection::open(dir.path().join("web.db")).unwrap();
+    let changed: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM FW_Artifact WHERE json LIKE '%onUpdating%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(changed, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_preview_is_stale_when_its_code_is_published_during_the_check() {
+    let (dir, app, owner) = site("check-package-stale").await;
+    let old = rules("kernel.events.on('SALES_Customer', 'onInserting', (e) => {});");
+    let new = rules("kernel.events.on('SALES_Customer', 'onUpdating', (e) => {});");
+    replace(&app, &owner, new.clone()).await;
+    let package = send(
+        &app,
+        "GET",
+        "/api/designer/packages/app/sales/export",
+        None,
+        Some(&owner),
+        None,
+    )
+    .await
+    .json();
+    replace(&app, &owner, old).await;
+    let held = Held::next_check(&dir);
+    let previewed = post(
+        &app,
+        &owner,
+        "/api/designer/packages/import/preview",
+        package,
+    );
+    held.wait().await;
+    replace(&app, &owner, new).await;
+    held.release.send(()).unwrap();
+    let reply = previewed.await.unwrap();
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.json());
+    assert_eq!(reply.json()["code"], "stale_revision");
 }
 
 #[tokio::test(flavor = "multi_thread")]

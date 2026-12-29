@@ -1,7 +1,7 @@
 //! Designer metadata routes. Package import/export and AI proposals belong to P9.
 use crate::access::{AppGrant, Decision, DesignChange, Policy};
-use crate::auth::Caller;
 use crate::auth::recheck::{self, Need, seam};
+use crate::auth::{Caller, SessionBinding};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
 use crate::js::check::{ScriptChecks, checked, pending};
@@ -15,7 +15,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -255,10 +255,12 @@ fn audit_once(db: &Connection, caller: &Caller, checks: &ScriptChecks, operation
     }
 }
 
-/// A request that comes back after a script check reads the account again.
+/// A request that comes back after a script check reads the account and the
+/// session again.
 pub(super) fn still_signed_in(
     db: &Connection,
     caller: &mut Caller,
+    session: Option<&Extension<SessionBinding>>,
     checks: &ScriptChecks,
 ) -> ApiResult<()> {
     if checks.first_pass() {
@@ -267,6 +269,7 @@ pub(super) fn still_signed_in(
     if !crate::access::account_enabled(db, caller.account_id) {
         return Err(ApiError::unauthenticated());
     }
+    crate::auth::still_signed_in(db, caller, session.map(|value| &value.0))?;
     if caller.is_owner && !crate::auth::store::is_owner(db, caller.account_id)? {
         return Err(ApiError::forbidden());
     }
@@ -1265,12 +1268,13 @@ async fn snapshot(
 async fn validate_change_set(
     State(state): State<AppState>,
     caller: Caller,
+    session: Option<Extension<SessionBinding>>,
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let db_state = state.clone();
     checked(&state, move |db, checks| {
         let mut caller = caller.clone();
-        still_signed_in(db, &mut caller, checks)?;
+        still_signed_in(db, &mut caller, session.as_ref(), checks)?;
         preview_for(&db_state, db, &caller, body.clone(), None, checks)
     })
     .await
@@ -1490,12 +1494,13 @@ struct ApplyBody {
 async fn apply_change_set(
     State(state): State<AppState>,
     caller: Caller,
+    session: Option<Extension<SessionBinding>>,
     Json(body): Json<ApplyBody>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
     checked(&state, move |db, checks| {
         let mut caller = caller.clone();
-        still_signed_in(db, &mut caller, checks)?;
+        still_signed_in(db, &mut caller, session.as_ref(), checks)?;
         if body.confirmation != Some(true) {
             return Err(ApiError::invalid(
                 "confirmation",
@@ -1617,12 +1622,13 @@ async fn apply_change_set(
 async fn create_artifact(
     State(state): State<AppState>,
     caller: Caller,
+    session: Option<Extension<SessionBinding>>,
     Json(artifact): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let db_state = state.clone();
     checked(&state, move |db, checks| {
         let mut caller = caller.clone();
-        still_signed_in(db, &mut caller, checks)?;
+        still_signed_in(db, &mut caller, session.as_ref(), checks)?;
         let mut artifact = artifact.clone();
         if artifact.get("kind").and_then(Value::as_str) == Some("app")
             && artifact.get("models").is_none()
@@ -1696,6 +1702,7 @@ async fn create_artifact(
 async fn upsert_artifact(
     State(state): State<AppState>,
     caller: Caller,
+    session: Option<Extension<SessionBinding>>,
     Path((kind, name)): Path<(String, String)>,
     Query(query): Query<ArtifactQuery>,
     Json(body): Json<Value>,
@@ -1703,7 +1710,7 @@ async fn upsert_artifact(
     let db_state = state.clone();
     checked(&state, move |db, checks| {
         let mut caller = caller.clone();
-        still_signed_in(db, &mut caller, checks)?;
+        still_signed_in(db, &mut caller, session.as_ref(), checks)?;
         let (body, kind, name) = (body.clone(), kind.clone(), name.clone());
         let query = query.clone();
         let mut artifact = body;
@@ -1797,13 +1804,14 @@ async fn upsert_artifact(
 async fn delete_artifact(
     State(state): State<AppState>,
     caller: Caller,
+    session: Option<Extension<SessionBinding>>,
     Path((kind, name)): Path<(String, String)>,
     Query(query): Query<ArtifactQuery>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
     checked(&state, move |db, checks| {
         let mut caller = caller.clone();
-        still_signed_in(db, &mut caller, checks)?;
+        still_signed_in(db, &mut caller, session.as_ref(), checks)?;
         let (kind, name) = (kind.clone(), name.clone());
         if kind == "app" && name == "system" {
             return Err(ApiError::invalid("system", "Cannot delete system app"));
@@ -1891,13 +1899,14 @@ struct ModelBody {
 async fn put_model(
     State(state): State<AppState>,
     caller: Caller,
+    session: Option<Extension<SessionBinding>>,
     Path((app, model)): Path<(String, String)>,
     Json(body): Json<ModelBody>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
     checked(&state, move |db, checks| {
         let mut caller = caller.clone();
-        still_signed_in(db, &mut caller, checks)?;
+        still_signed_in(db, &mut caller, session.as_ref(), checks)?;
         let body = body.clone();
         let (app, model) = (app.clone(), model.clone());
             if app == "system" {
@@ -1982,12 +1991,13 @@ async fn put_model(
 async fn delete_model(
     State(state): State<AppState>,
     caller: Caller,
+    session: Option<Extension<SessionBinding>>,
     Path((app, model)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
     checked(&state, move |db, checks| {
         let mut caller = caller.clone();
-        still_signed_in(db, &mut caller, checks)?;
+        still_signed_in(db, &mut caller, session.as_ref(), checks)?;
         let (app, model) = (app.clone(), model.clone());
         if app == "system" {
             return Err(ApiError::invalid("system", "Cannot modify system models"));
@@ -2431,6 +2441,16 @@ fn check_scripts(
     preview: &mut meta::ChangeSetPreview,
     checks: &mut ScriptChecks,
 ) -> ApiResult<()> {
+    let stale = || {
+        ApiError::conflict(
+            "stale_revision",
+            "Workspace changed; validate the change set again",
+        )
+    };
+    // A change made during the check may leave no code in this preview.
+    if !checks.first_pass() && !checks.same_workspace(&preview.workspace_revision) {
+        return Err(stale());
+    }
     if !caller.is_owner
         || !preview.valid
         || !preview
@@ -2441,10 +2461,7 @@ fn check_scripts(
         return Ok(());
     }
     if !checks.same_workspace(&preview.workspace_revision) {
-        return Err(ApiError::conflict(
-            "stale_revision",
-            "Workspace changed; validate the change set again",
-        ));
+        return Err(stale());
     }
     let mut check = |artifacts: &[Value]| -> ApiResult<Vec<(String, String, String)>> {
         match checks.publication(artifacts).ok_or_else(pending)? {

@@ -690,6 +690,11 @@
     } else if (frame.kind === 'event') {
       const { event } = frame;
       const cancellable = PRE_EVENTS.includes(event);
+      // A handler can load the row before the write that made it is finished, so
+      // a rollback has to know the row even if that write never succeeds.
+      if ((event === 'onInserted' || event === 'onUpdated') && levels.length) {
+        levels[levels.length - 1].wrote.add(rowKey(table, frame.values.id));
+      }
       const args = {
         table: table.name,
         event,
