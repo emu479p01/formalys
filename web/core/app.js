@@ -664,6 +664,12 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       const drawerOpen = drawer && Boolean(state.mobileDrawerOpen);
       const docked = isDocked();
       if (drawer || docked) overlayOpen = false;
+      // In the Designer a menu counts as open only while it can be seen.
+      if (route.area === 'designer' && navView.app && !drawerOpen && !overlayOpen) {
+        navView.app = null;
+        navView.query = '';
+        refreshPanel();
+      }
       const opening = drawerOpen && !sidebarEl.classList.contains('drawer-open');
       sidebarEl.classList.toggle('drawer-open', drawerOpen);
       sidebarEl.classList.toggle('panel-closed', !drawer && !docked && !overlayOpen);
@@ -691,12 +697,6 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
 
     const closeDrawer = () => {
       state.mobileDrawerOpen = false;
-      // In the Designer a menu counts as open only while it can be seen.
-      if (route.area === 'designer' && navView.app) {
-        navView.app = null;
-        navView.query = '';
-        refreshPanel();
-      }
       syncDrawerAndSidebar();
     };
 
