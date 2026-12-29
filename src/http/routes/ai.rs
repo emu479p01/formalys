@@ -905,10 +905,15 @@ async fn approve_proposal(
                             "proposal_changed",
                             "Proposal or approval rights changed",
                         ),
-                        meta::ApplyError::Script(_) => ApiError::new(
+                        // The loader names a script of any app.
+                        meta::ApplyError::Script(message) => ApiError::new(
                             StatusCode::UNPROCESSABLE_ENTITY,
                             "script",
-                            "Executable metadata failed validation",
+                            if caller.is_owner {
+                                message
+                            } else {
+                                "Executable metadata failed validation".into()
+                            },
                         ),
                         meta::ApplyError::ScriptUnavailable => ApiError::new(
                             StatusCode::SERVICE_UNAVAILABLE,

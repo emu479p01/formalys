@@ -1558,7 +1558,9 @@ async fn apply_change_set(
                 }
                 Err(meta::ApplyError::StaleRevision) => Err(stale()),
                 Err(meta::ApplyError::Refused) => Err(refusal(db, &caller, None)),
-                Err(meta::ApplyError::Script(message)) => Err(script_refused(message)),
+                Err(meta::ApplyError::Script(message)) => {
+                    Err(apply_script_refused(&caller, message))
+                }
                 Err(meta::ApplyError::ScriptUnavailable) => Err(script_unavailable()),
                 Err(_) => Err(ApiError::internal()),
             }
@@ -2206,7 +2208,7 @@ fn apply_candidate(
         meta::ApplyError::Hook(refusal) if refusal.conflict => {
             ApiError::conflict("orphan", refusal.message)
         }
-        meta::ApplyError::Script(message) => script_refused(message),
+        meta::ApplyError::Script(message) => apply_script_refused(caller, message),
         meta::ApplyError::ScriptUnavailable => script_unavailable(),
         _ => ApiError::internal(),
     })?;
@@ -2421,6 +2423,16 @@ fn check_scripts(
         });
     }
     Ok(())
+}
+
+/// A publication can fail on stored code of any app, so only the Master Admin hears
+/// which script and line that is.
+fn apply_script_refused(caller: &Caller, message: String) -> ApiError {
+    script_refused(if caller.is_owner {
+        message
+    } else {
+        OUTSIDE_CONFLICT.into()
+    })
 }
 
 /// Script code that does not load stops the publication. The author's line is shown.
