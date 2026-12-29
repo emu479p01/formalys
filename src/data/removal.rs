@@ -38,6 +38,7 @@ pub struct Plan {
     /// Archived documents that hold rows of the app only.
     documents: Vec<String>,
     views: Vec<String>,
+    functions: Vec<String>,
     menus: Vec<String>,
 }
 
@@ -816,6 +817,7 @@ pub fn plan(
         entities: owned_entities,
         documents: documents.into_iter().map(|(id, _)| id).collect(),
         views: gone(before, after, "view"),
+        functions: gone(before, after, "function"),
         menus: gone(before, after, "menu"),
     })
 }
@@ -973,19 +975,31 @@ pub fn purge(
     for menu in &plan.menus {
         db.execute("DELETE FROM FW_NavigationItem WHERE menu_name=?1", [menu])?;
     }
-    // A token keeps its other views; one left with none is revoked.
-    for view in &plan.views {
-        let tokens: Vec<i64> = db
-            .prepare("SELECT tokenId FROM FW_ViewTokenScope WHERE viewName=?1")?
-            .query_map([view], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        db.execute("DELETE FROM FW_ViewTokenScope WHERE viewName=?1", [view])?;
-        for token in tokens {
-            db.execute(
-                "UPDATE FW_ViewToken SET revokedAt=?2 WHERE id=?1 AND revokedAt IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM FW_ViewTokenScope WHERE tokenId=?1)",
-                params![token, now],
-            )?;
+    // A token keeps its other views or functions; one left with none is revoked.
+    for (tokens, scope, column, names) in [
+        ("FW_ViewToken", "FW_ViewTokenScope", "viewName", &plan.views),
+        (
+            "FW_FunctionToken",
+            "FW_FunctionTokenScope",
+            "functionName",
+            &plan.functions,
+        ),
+    ] {
+        for name in names {
+            let ids: Vec<i64> = db
+                .prepare(&format!("SELECT tokenId FROM {scope} WHERE {column}=?1"))?
+                .query_map([name], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            db.execute(&format!("DELETE FROM {scope} WHERE {column}=?1"), [name])?;
+            for id in ids {
+                db.execute(
+                    &format!(
+                        "UPDATE {tokens} SET revokedAt=?2 WHERE id=?1 AND revokedAt IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM {scope} WHERE tokenId=?1)"
+                    ),
+                    params![id, now],
+                )?;
+            }
         }
     }
     Ok(removed)

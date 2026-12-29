@@ -8,7 +8,7 @@ use crate::{
         error::{ApiError, ApiResult},
         state::AppState,
     },
-    js::action::{Action, Prepared},
+    js::action::{Action, Credential, Prepared},
 };
 use axum::{
     Extension, Json, Router,
@@ -159,18 +159,22 @@ async fn invoke(
     let Extension(session) = session.ok_or_else(ApiError::not_found)?;
     let action = Action {
         caller,
-        session,
+        credential: Credential::Session(session),
         name,
         args: body.map_or_else(|| json!({}), |Json(value)| value),
         state_dir: state.instance.state_dir.clone(),
         environment: state.instance.environment,
     };
+    execute(&state, action).await.map(Json)
+}
+
+/// Runs an authorized or refused call to its end.
+pub(crate) async fn execute(state: &AppState, action: Action) -> ApiResult<Value> {
     let prepared = state.db(move |db| action.prepare(db)).await?;
     match prepared {
-        Prepared::Completed(value) => Ok(Json(value)),
+        Prepared::Completed(value) => Ok(value),
         Prepared::Async(action) => tokio::task::spawn_blocking(move || action.invoke())
             .await
-            .map_err(|_| ApiError::internal())?
-            .map(Json),
+            .map_err(|_| ApiError::internal())?,
     }
 }

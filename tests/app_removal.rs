@@ -329,6 +329,7 @@ const BOUND: &[&str] = &[
     "SELECT count(*) FROM FW_DataJob WHERE entityName='SHOP_Item'",
     "SELECT count(*) FROM FW_NavigationItem WHERE menu_name='SHOP_Item_Menu'",
     "SELECT count(*) FROM FW_ViewTokenScope WHERE viewName='SHOP_View'",
+    "SELECT count(*) FROM FW_FunctionTokenScope WHERE functionName='SHOP_Fn'",
 ];
 
 #[tokio::test]
@@ -360,6 +361,14 @@ async fn an_app_goes_with_its_data_and_comes_back_only_from_the_backup() {
         "POST",
         "/api/system/view-tokens",
         json!({"name": "feed", "views": ["SHOP_View"]}),
+    )
+    .await;
+    w.put(artifact("function", "SHOP_Fn", "shop", json!({"code": "return {};"})))
+        .await;
+    w.ok(
+        "POST",
+        "/api/system/function-tokens",
+        json!({"name": "job", "functions": ["SHOP_Fn"], "runAs": 1}),
     )
     .await;
     w.put(artifact(
@@ -441,6 +450,10 @@ async fn an_app_goes_with_its_data_and_comes_back_only_from_the_backup() {
     );
     assert_eq!(
         w.count("SELECT count(*) FROM FW_ViewToken WHERE revokedAt IS NULL"),
+        0
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_FunctionToken WHERE revokedAt IS NULL"),
         0
     );
     // Only the bytes nothing else uses are retired.

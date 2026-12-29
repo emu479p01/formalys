@@ -400,6 +400,16 @@ const ROUTES: &[RouteDecl] = &[
         "/api/system/view-tokens/{id}/revoke",
         AccessClass::Owner,
     ),
+    // Function token routes check their own credential.
+    built("GET", "/api/v1/functions", AccessClass::Public),
+    built("POST", "/api/v1/functions/{name}", AccessClass::Public),
+    built("GET", "/api/system/function-tokens", AccessClass::Owner),
+    built("POST", "/api/system/function-tokens", AccessClass::Owner),
+    built(
+        "POST",
+        "/api/system/function-tokens/{id}/revoke",
+        AccessClass::Owner,
+    ),
     built("GET", "/api/attachments/{table}/{id}", AccessClass::AppData),
     built(
         "GET",

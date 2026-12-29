@@ -10,6 +10,11 @@ pub(crate) fn ai_bearer_path(path: &str) -> bool {
     path == "/mcp" || path.starts_with("/api/v1/ai/")
 }
 
+/// Routes that only take a function token. Cookies are not read on them.
+pub(crate) fn function_bearer_path(path: &str) -> bool {
+    path == "/api/v1/functions" || path.starts_with("/api/v1/functions/")
+}
+
 /// Cookie-authenticated browser routes require an exact origin on every
 /// mutation. Never infer the public hostname from forwarded headers.
 pub fn check_browser_origin(
@@ -29,6 +34,8 @@ pub fn check_browser_origin(
     let path = uri.path();
     let needs_origin = if ai_bearer_path(path) {
         path == "/mcp" && headers.contains_key(header::ORIGIN)
+    } else if function_bearer_path(path) {
+        false
     } else {
         !method.is_safe() || headers.contains_key(header::ORIGIN)
     };

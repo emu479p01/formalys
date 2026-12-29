@@ -1480,6 +1480,7 @@ fn revoke_master_admin(tx: &rusqlite::Connection, id: i64) -> ApiResult<Option<A
     for statement in [
         "UPDATE FW_AiToken SET revoked_at=unixepoch() WHERE account_id=? AND revoked_at IS NULL",
         "UPDATE FW_ViewToken SET revokedAt=unixepoch() WHERE account_id=? AND revokedAt IS NULL",
+        "UPDATE FW_FunctionToken SET revokedAt=unixepoch() WHERE account_id=? AND revokedAt IS NULL",
         "DELETE FROM FW_Invite WHERE created_by=? AND accepted_at IS NULL",
         "DELETE FROM FW_SsoLinkAllow WHERE used_at IS NULL AND account_id IN
              (SELECT account_id FROM FW_SsoLinkAllowBy WHERE created_by=?)",

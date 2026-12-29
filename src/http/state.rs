@@ -27,6 +27,7 @@ pub struct AppState {
     pub meta: Arc<MetaStore>,
     writer: Arc<Mutex<Connection>>,
     pub(crate) gates: Gates,
+    pub(crate) function_calls: crate::js::function_token::Limiter,
 }
 
 impl AppState {
@@ -44,6 +45,7 @@ impl AppState {
             meta,
             writer: Arc::new(Mutex::new(db)),
             gates: Gates::default(),
+            function_calls: Default::default(),
         }
     }
     /// Keeps the writer idle while `work` runs on a thread that may block.
