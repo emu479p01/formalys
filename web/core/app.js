@@ -16,6 +16,7 @@ import { getArea, registerArea, unregisterArea, listAreas, renderUnavailableArea
 import {
   renderHeader,
   renderSidebar,
+  railAppState,
   renderBreadcrumbs,
   createTitleOwner,
   canAccessSettings,
@@ -663,6 +664,12 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       const drawerOpen = drawer && Boolean(state.mobileDrawerOpen);
       const docked = isDocked();
       if (drawer || docked) overlayOpen = false;
+      // In the Designer a menu counts as open only while it can be seen.
+      if (route.area === 'designer' && navView.app && !drawerOpen && !overlayOpen) {
+        navView.app = null;
+        navView.query = '';
+        refreshPanel();
+      }
       const opening = drawerOpen && !sidebarEl.classList.contains('drawer-open');
       sidebarEl.classList.toggle('drawer-open', drawerOpen);
       sidebarEl.classList.toggle('panel-closed', !drawer && !docked && !overlayOpen);
@@ -718,11 +725,11 @@ export function bootShell(rootElement = document.getElementById('app-root')) {
       if (focused) {
         [...next.querySelectorAll('[data-focus-key]')].find((n) => n.getAttribute('data-focus-key') === focused)?.focus();
       }
-      const shown = navView.app || route.params?.app || null;
       for (const button of rootElement.querySelectorAll('.rail-app')) {
-        const on = button.getAttribute('data-app') === shown;
-        button.classList.toggle('is-active', on);
-        button.setAttribute('aria-pressed', String(on));
+        const look = railAppState(route, navView, button.getAttribute('data-app'));
+        button.classList.toggle('is-active', look.active);
+        button.classList.toggle('is-open', look.open);
+        button.setAttribute('aria-pressed', String(look.pressed));
       }
     };
     panelRefresh = refreshPanel;

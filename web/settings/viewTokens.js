@@ -153,7 +153,7 @@ export function mountViewTokensSection(container, { state, notify }) {
         cell(4, el('div', { text: formatDate(token.lastUsedAt, 'ui.settings.viewTokens.never') })),
         cell(5, el('div', { text: formatDate(token.expiresAt, 'ui.settings.viewTokens.noExpiry') })),
         cell(6, el('span', { className: 'status-pill', text: t(STATUS_KEYS[status]) })),
-        cell(7, status === 'revoked' ? '—' : el('div', { className: 'row-actions' }, [
+        cell(7, status === 'revoked' || token.canRevoke === false ? '—' : el('div', { className: 'row-actions' }, [
           button('ui.settings.viewTokens.revoke', `btn-token-revoke-${token.id}`, () => void revoke(token), 'btn btn-danger btn-sm btn-xs'),
         ])),
       ]);

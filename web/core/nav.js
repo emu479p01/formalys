@@ -1327,6 +1327,19 @@ function railLink({ href, testId, icon, label, current }) {
 }
 
 /**
+ * How the rail shows an app. `active` is the place the person is in. In the Designer that is never
+ * an app: the one whose menu was opened there is only marked quietly, as `open`.
+ */
+export function railAppState(route, view, name) {
+  if (route.area === 'designer') {
+    const open = view.app === name;
+    return { active: false, open, pressed: open };
+  }
+  const active = (view.app || route.params?.app) === name;
+  return { active, open: false, pressed: active };
+}
+
+/**
  * The navigation: a rail with Home and one button per app, and a panel with the menu of one of
  * them. Below the drawer width the same elements form the drawer.
  * `view` holds what the person looks at without going anywhere: `app` and the search `query`.
@@ -1336,7 +1349,6 @@ export function renderSidebar({
 }) {
   const user = state.user;
   const apps = state.meta?.apps ?? [];
-  const shownApp = view.app || route.params?.app || null;
   // A redraw of the same page leaves a group that was just closed alone.
   const place = `${user?.id}\0${route.path}`;
   const navigated = place !== lastSidebarPlace;
@@ -1348,10 +1360,11 @@ export function renderSidebar({
       el('span', { className: 'rail-divider', 'aria-hidden': 'true' }),
       apps.map((app) => {
         const label = app.label || app.name;
+        const { active, open, pressed } = railAppState(route, view, app.name);
         return el('button', {
           type: 'button',
-          className: app.name === shownApp ? 'rail-btn rail-app is-active' : 'rail-btn rail-app',
-          'aria-pressed': String(app.name === shownApp),
+          className: `rail-btn rail-app${active ? ' is-active' : ''}${open ? ' is-open' : ''}`,
+          'aria-pressed': String(pressed),
           'data-testid': `rail-app-${app.name}`,
           'data-app': app.name,
           title: label,

@@ -82,6 +82,113 @@
   };
   globalThis.console = Object.freeze({ log, info: log, warn: log, error: log, debug: log });
 
+  // ---- URL: parsing only, done in memory by the worker ----
+  // Scripts share one global, so what one of them could replace is taken here.
+  const URL_CHARS = 8192;
+  const Str = String;
+  const { apply } = Reflect;
+  const wellFormed = String.prototype.toWellFormed;
+  function urlText(value) {
+    const text = apply(wellFormed, Str(value), []);
+    if (text.length > URL_CHARS) throw new TypeError(`URL is longer than ${URL_CHARS} characters`);
+    return text;
+  }
+  const readOnly = (what) => {
+    throw new ScriptUnsupportedError(`${what} cannot be changed in the isolated script runtime; build a new URL`);
+  };
+
+  // Marks the query of a parsed URL, which the script did not write: encoding may
+  // have made it longer than the limit for text a script supplies.
+  const PARSED = Symbol('parsed');
+  class URLSearchParams {
+    #pairs;
+    #text;
+    constructor(init = '', origin) {
+      if (typeof init !== 'string') {
+        throw new ScriptUnsupportedError('URLSearchParams takes a query string in the isolated script runtime');
+      }
+      const { pairs, text } = parse(io.query(origin === PARSED ? init : urlText(init)));
+      this.#pairs = pairs;
+      this.#text = text;
+    }
+    get size() { return this.#pairs.length; }
+    get(name) {
+      const key = Str(name);
+      for (const pair of this.#pairs) if (pair[0] === key) return pair[1];
+      return null;
+    }
+    getAll(name) {
+      const key = Str(name);
+      const out = [];
+      for (const pair of this.#pairs) if (pair[0] === key) out[out.length] = pair[1];
+      return out;
+    }
+    has(name, value) {
+      if (value === undefined) return this.get(name) !== null;
+      const key = Str(name);
+      const wanted = Str(value);
+      for (const pair of this.#pairs) if (pair[0] === key && pair[1] === wanted) return true;
+      return false;
+    }
+    *entries() { for (const [name, value] of this.#pairs) yield [name, value]; }
+    *keys() { for (const [name] of this.#pairs) yield name; }
+    *values() { for (const [, value] of this.#pairs) yield value; }
+    [Symbol.iterator]() { return this.entries(); }
+    forEach(callback, self) { for (const [name, value] of this.#pairs) apply(callback, self, [value, name, this]); }
+    toString() { return this.#text; }
+    append() { readOnly('URLSearchParams'); }
+    set() { readOnly('URLSearchParams'); }
+    delete() { readOnly('URLSearchParams'); }
+    sort() { readOnly('URLSearchParams'); }
+  }
+
+  class URL {
+    #parts;
+    #query = null;
+    constructor(input, base) {
+      const json = io.url(urlText(input), base === undefined ? null : urlText(base));
+      if (!json) throw new TypeError('Invalid URL');
+      this.#parts = parse(json);
+    }
+    static canParse(input, base) {
+      try { new URL(input, base); return true; } catch (error) {
+        if (error instanceof TypeError) return false;
+        throw error;
+      }
+    }
+    get href() { return this.#parts.href; }
+    get origin() { return this.#parts.origin; }
+    get protocol() { return this.#parts.protocol; }
+    get username() { return this.#parts.username; }
+    get password() { return this.#parts.password; }
+    get host() { return this.#parts.host; }
+    get hostname() { return this.#parts.hostname; }
+    get port() { return this.#parts.port; }
+    get pathname() { return this.#parts.pathname; }
+    get search() { return this.#parts.search; }
+    get hash() { return this.#parts.hash; }
+    get searchParams() { return this.#query ??= new URLSearchParams(this.#parts.search, PARSED); }
+    set href(_) { readOnly('URL.href'); }
+    set origin(_) { readOnly('URL.origin'); }
+    set protocol(_) { readOnly('URL.protocol'); }
+    set username(_) { readOnly('URL.username'); }
+    set password(_) { readOnly('URL.password'); }
+    set host(_) { readOnly('URL.host'); }
+    set hostname(_) { readOnly('URL.hostname'); }
+    set port(_) { readOnly('URL.port'); }
+    set pathname(_) { readOnly('URL.pathname'); }
+    set search(_) { readOnly('URL.search'); }
+    set hash(_) { readOnly('URL.hash'); }
+    set searchParams(_) { readOnly('URL.searchParams'); }
+    toString() { return this.#parts.href; }
+    toJSON() { return this.#parts.href; }
+  }
+
+  for (const Class of [URL, URLSearchParams]) {
+    Object.freeze(Class.prototype);
+    Object.defineProperty(globalThis, Class.name, { value: Object.freeze(Class) });
+  }
+
   // ---- parent calls ----
   let request = null; // the running request
   function host(op, params) {
@@ -356,22 +463,51 @@
     loadErrors.push({ kind, name: unit.name, error: `${label} '${unit.name}': ${message}` });
   };
 
+  // The tokens of the code, without comments. The literal text of a template
+  // string is skipped; the code inside `${...}` is kept.
+  function codeTokens(code) {
+    const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|\d[\d_]*(?:\.\d[\d_]*|\.)?|[^\s]/g;
+    // The rest of a template's text, up to its end or the next substitution.
+    const text = /(?:\\[\s\S]|\$(?!\{)|[^\\`$])*(`|\$\{)/y;
+    const braces = []; // for each open brace: does it close a substitution?
+    const source = [];
+    let match;
+    while ((match = tokens.exec(code))) {
+      const token = match[0];
+      if (token.startsWith('//') || token.startsWith('/*')) continue;
+      if (token === '{') braces.push(false);
+      const resumes = token === '}' && braces.pop();
+      if (resumes) match[0] = '`';
+      source.push(match);
+      if (token !== '`' && !resumes) continue;
+      text.lastIndex = tokens.lastIndex;
+      const end = text.exec(code)?.[1];
+      // A backtick that nothing closes is not a template: leave what follows.
+      if (!end) continue;
+      if (end === '${') braces.push(true);
+      tokens.lastIndex = text.lastIndex;
+    }
+    return source;
+  }
+
   // Product programs reject unsupported integrations at publication. Strip
   // comments and quoted strings before scanning, preserving source line offsets.
   function checkSource(unit) {
     if (!program.authorizeCreate) return;
-    const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|[^\s]/g;
-    const source = Array.from(unit.code.matchAll(tokens)).filter(([text]) => !text.startsWith('//') && !text.startsWith('/*'));
+    const source = codeTokens(unit.code);
     const forbidden = new Set(['require', 'process', 'module', 'exports', 'import', 'fetch', 'XMLHttpRequest',
-      'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'URL', 'TextEncoder',
+      'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'TextEncoder',
       'TextDecoder', 'structuredClone', 'crypto', 'eval', 'Function', 'globalThis']);
     for (let i = 0; i < source.length; ++i) {
       const { 0: token, index } = source[i];
-      const dot = source[i + 1]?.[0];
-      const property = source[i + 2]?.[0];
-      if (forbidden.has(token) || (token === 'kernel' && !(dot === '.' && ['actions', 'events', 'hooks'].includes(property)))) {
+      const before = source[i - 1]?.[0];
+      const next = source[i + 1]?.[0];
+      const member = source[i + 2]?.[0];
+      // `row.URL`, `row?.URL` and `{ URL: 1 }` only name a property. `...URL` does not.
+      if ((before === '.' && source[i - 2]?.[0] !== '.') || (next === ':' && (before === '{' || before === ','))) continue;
+      if (forbidden.has(token) || (token === 'kernel' && !(next === '.' && ['actions', 'events', 'hooks'].includes(member)))) {
         const line = unit.code.slice(0, index).split(/\n|\r/).length;
-        const name = token === 'kernel' && dot === '.' ? `kernel.${property}` : token;
+        const name = token === 'kernel' && next === '.' ? `kernel.${member}` : token;
         throw new ScriptUnsupportedError(`line ${line}: ${name} is not available in the isolated script runtime`);
       }
     }

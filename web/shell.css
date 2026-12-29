@@ -798,6 +798,12 @@ a:hover {
   box-shadow: var(--shadow-active);
 }
 
+/* In the Designer: this app's menu is open, which is not the same as being there. */
+.rail-btn.is-open {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
 .rail-monogram {
   font-size: var(--text-base);
   font-weight: 700;

@@ -1,0 +1,89 @@
+# API access for programs
+
+[Documentation index](README.md)
+
+A program can read views with a view token, or work on app designs with an AI token. Neither needs a browser sign-in. This page also shows how to let such a program through Cloudflare Access without opening the instance to everybody.
+
+## Contents
+
+- [Which token for what](#which-token-for-what)
+- [Read a view](#read-a-view)
+- [Behind Cloudflare Access](#behind-cloudflare-access)
+- [Tell who refused a request](#tell-who-refused-a-request)
+- [Store, replace and end credentials](#store-replace-and-end-credentials)
+
+## Which token for what
+
+| Token | Created in | Paths | Can write |
+|---|---|---|---|
+| View token | **Settings → View Tokens** (Master Admin) | `/api/views/<name>/schema`, `/data` and `/export` | No |
+| AI token | **AI Tools** in your account | `/mcp` and `/api/v1/ai/*` | Only proposals in DEV, which a person reviews |
+
+No token creates, changes or deletes business records. The two kinds are not interchangeable. See [View tokens](administration.md#view-tokens) and [AI tools](ai-tools.md).
+
+## Read a view
+
+```bash
+curl -sS https://forms.example.com/api/views/open_orders/data \
+  -H "Authorization: Bearer $FORMALYS_VIEW_TOKEN"
+```
+
+The answer is JSON. The token reads only the views chosen for it, with the present rights of the account that created it.
+
+## Behind Cloudflare Access
+
+**Status: not tested.** This section follows the Formalys code and the Cloudflare documentation. It was not run against a real Access application.
+
+Access checks a request before it reaches Formalys. It does not know Formalys tokens, so it sends a program that has only a Formalys token to its sign-in page. The program needs two credentials, one for each layer:
+
+| Layer | Credential | Headers | Decides |
+|---|---|---|---|
+| Cloudflare Access | Service token | `CF-Access-Client-Id`, `CF-Access-Client-Secret` | Whether the request may reach Formalys |
+| Formalys | View token or AI token | `Authorization: Bearer <secret>` | What the request may read or propose |
+
+Neither replaces the other. A service token gives no rights in Formalys.
+
+**1. Create a service token** in the Cloudflare dashboard, one for each program, with an end date. [Cloudflare service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
+
+**2. Allow it with a Service Auth policy.** The place depends on the path:
+
+- **Views:** add a policy with the action **Service Auth**, which includes only this service token, to the Access application that already protects the hostname. Keep its **Allow** policy for people. Do not make a separate Access application for `/api/views/*`: signed-in people use the same path for charts, a more specific application does not inherit the policies of the hostname, and Formalys accepts Access sign-ins for one application only.
+- **AI tools:** `/mcp` and `/api/v1/ai/*` are not used by the browser, so they can have their own Access application with only the Service Auth policy. See [AI tools](ai-tools.md#cloudflare-access).
+
+With the policy for views, the service token passes the gate for the whole hostname. Formalys still asks for its own sign-in on every other screen and API, and the service token cannot be used to sign in. Give it only to programs you trust to reach the sign-in page.
+
+**3. Send both credentials.**
+
+```bash
+curl -sS https://forms.example.com/api/views/open_orders/data \
+  -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
+  -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+  -H "Authorization: Bearer $FORMALYS_VIEW_TOKEN"
+```
+
+Do not set Access to read the service token from the `Authorization` header. Formalys needs that header.
+
+Do not turn Access off, use a **Bypass** policy for views or publish the server's own address to make a program work.
+
+## Tell who refused a request
+
+Do not follow redirects, and check the status and `Content-Type` before you read the body as JSON.
+
+| Answer | Who refused | What to check |
+|---|---|---|
+| A redirect to `cloudflareaccess.com`, or an HTML page | Cloudflare Access | Service token missing, wrong, expired or not in the Service Auth policy |
+| `401` with JSON, code `unauthenticated` | Formalys | Formalys token missing, wrong, expired or revoked |
+| `404` with JSON | Formalys | The view does not exist, or the token or its creator may not read it |
+| `403` with JSON | Formalys | The action is not allowed, or the request came with another `Host` than the instance's own |
+
+`/mcp` answers a refused tool call as MCP does: status `200` with `"isError": true` in the result. Check that field as well.
+
+Asking again with the same credentials does not help in any of these cases.
+
+## Store, replace and end credentials
+
+- Keep both credentials in the secret store of the program, never in a URL, a repository or a log.
+- Give each program its own pair, so you can end one without the others.
+- Each has its own end date; a view token can also be made without one. Note the earlier date.
+- **Replace a view token:** create the new one, change the program, check that it works, then revoke the old one.
+- **Leaked:** revoke the Formalys token and the Cloudflare service token. Ending only one leaves the other valid.
