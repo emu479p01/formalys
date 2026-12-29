@@ -1,0 +1,106 @@
+//! A worker that serves published code: only scripts load at the start, and a
+//! function is compiled when it is first asked for.
+
+mod support;
+
+use std::sync::Arc;
+
+use formalys_js::{Function, Limits, Mode, Prepared, Program, Script, ScriptError, Worker};
+use serde_json::{Value, json};
+use support::{Memory, USER, command};
+
+fn function(name: &str, mode: Mode, code: &str) -> Function {
+    Function {
+        name: name.into(),
+        mode,
+        code: code.into(),
+        extensions: Vec::new(),
+    }
+}
+
+fn serve(scripts: &[&str], functions: Vec<Function>) -> Worker {
+    let program = Program {
+        authorize_create: true,
+        tables: Vec::new(),
+        scripts: scripts
+            .iter()
+            .enumerate()
+            .map(|(i, code)| Script {
+                name: format!("s{i}"),
+                code: (*code).into(),
+            })
+            .collect(),
+        functions,
+    };
+    let prepared = Arc::new(Prepared::to_serve(&program));
+    let (worker, errors) =
+        Worker::start_prepared(&command(), prepared, Limits::default()).expect("worker");
+    assert_eq!(errors, []);
+    worker
+}
+
+fn call(worker: &mut Worker, name: &str) -> Result<Value, ScriptError> {
+    let done = worker.invoke(&mut Memory::new(&[]), USER, name, "{}")?;
+    Ok(done
+        .value
+        .map_or(Value::Null, |v| serde_json::from_str(&v).expect("json")))
+}
+
+#[test]
+fn a_function_is_compiled_when_it_is_asked_for() {
+    let mut outer = function(
+        "outer",
+        Mode::Transactional,
+        "return [kernel.actions.has('inner'), kernel.actions.get('inner')(ctx, args, services)];",
+    );
+    outer.extensions.push(Script {
+        name: "more".into(),
+        code: "return next().concat('extended');".into(),
+    });
+    let functions = vec![
+        outer,
+        function("inner", Mode::Transactional, "return 'inner';"),
+        function(
+            "waits",
+            Mode::Async,
+            "return await Promise.resolve('async');",
+        ),
+        // Refused at publication; a worker that serves does not look again.
+        function(
+            "named",
+            Mode::Transactional,
+            "const process = 1; return process;",
+        ),
+        function("broken", Mode::Transactional, "return (;"),
+    ];
+    let mut worker = serve(&[], functions);
+    assert_eq!(
+        worker.actions(),
+        ["outer", "inner", "waits", "named", "broken"]
+    );
+    assert_eq!(
+        call(&mut worker, "outer").unwrap(),
+        json!([true, "inner", "extended"])
+    );
+    assert_eq!(call(&mut worker, "waits").unwrap(), json!("async"));
+    assert_eq!(call(&mut worker, "named").unwrap(), json!(1));
+    let error = call(&mut worker, "broken").unwrap_err();
+    assert_eq!(error.name, "ScriptLoadError", "{error}");
+    assert!(error.message.contains("'broken'"), "{error}");
+}
+
+#[test]
+fn scripts_see_the_functions_they_list() {
+    let mut worker = serve(
+        &["kernel.actions.set('list', () => {
+            const names = [...kernel.actions.keys()];
+            const types = [...kernel.actions.values()].map((f) => typeof f);
+            return [names, types];
+        });"],
+        vec![function("f", Mode::Transactional, "return 1;")],
+    );
+    assert_eq!(
+        call(&mut worker, "list").unwrap(),
+        json!([["list", "f"], ["function", "function"]])
+    );
+}

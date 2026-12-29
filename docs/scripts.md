@@ -7,6 +7,7 @@ Business code of an app runs in an isolated runtime. It works with records throu
 ## Contents
 
 - [When code is checked](#when-code-is-checked)
+- [How much code](#how-much-code)
 - [Not available](#not-available)
 - [Function parameters and query](#function-parameters-and-query)
 - [Events and hooks](#events-and-hooks)
@@ -16,6 +17,35 @@ Business code of an app runs in an isolated runtime. It works with records throu
 ## When code is checked
 
 The preview of a change or a package import loads the code before anyone can confirm. Code that does not load is a blocking error with the name of the script or function, the line and the reason. The check loads the code; it does not run your functions. If the check itself cannot run, the message says so and nothing is changed: try again.
+
+The check does not make other people's saves wait. If the application or your rights changed meanwhile, nothing is stored: open the preview again.
+
+## How much code
+
+| | Limit |
+|---|---|
+| Script code of one instance, all apps together | 100 MiB |
+| One package file | 50 MiB |
+| Processor time of one save or function call | 2 s |
+
+Code above the limit is refused in the preview, with its present size.
+
+The code of a function loads when the function is first used in a call, so many functions cost a save nothing. Scripts register events and hooks, so all of them load every time. From 1 MiB of scripts, Formalys keeps two loaded workers ready. Each serves one call and is then replaced.
+
+Measured on a server with 4 cores:
+
+| Scripts, without functions | A worker loads in | Memory of one worker |
+|---|---|---|
+| 1 MiB | 0.1 s | 8 MiB |
+| 10 MiB | 0.8 s | 43 MiB |
+| 50 MiB | 4 s | 202 MiB |
+| 100 MiB | 8 s | 398 MiB |
+
+- **Saves** in an instance with 95 MiB of scripts took under 0.1 s with a ready worker. Without one, right after a start or a publication or when many people save at once, a save waits for the load.
+- **Memory:** plan for up to six workers at once. With 100 MiB of scripts that is about 2.4 GiB.
+- **Importing** a package of about 48 MiB into an instance that already held as much took about two minutes for the preview and one for the confirmation, and other saves waited during most of that. Import large packages at a quiet time, and in smaller parts behind a proxy that ends long requests.
+
+Put business code into functions where you can, and keep scripts small.
 
 ## Not available
 

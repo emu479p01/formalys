@@ -73,6 +73,8 @@ pub(crate) struct RegistryInner {
     artifact_app: HashMap<(String, String), String>,
     sources: Vec<Value>,
     warnings: Vec<RegistryWarning>,
+    /// What script workers of this revision share; dropped with the registry.
+    scripts_cache: Arc<crate::js::worker::ScriptCache>,
 }
 
 impl Registry {
@@ -92,6 +94,19 @@ impl Registry {
     /// Stored (unmerged) artifacts that produced this snapshot.
     pub fn sources(&self) -> &[Value] {
         &self.inner.sources
+    }
+
+    /// A rebuild of the same artifacts keeps what was loaded for them.
+    pub(crate) fn keep_scripts_of(&mut self, earlier: &Registry) {
+        if self.revision() == earlier.revision()
+            && let Some(inner) = Arc::get_mut(&mut self.inner)
+        {
+            inner.scripts_cache = earlier.inner.scripts_cache.clone();
+        }
+    }
+
+    pub(crate) fn script_cache(&self) -> &Arc<crate::js::worker::ScriptCache> {
+        &self.inner.scripts_cache
     }
 
     /// Stored artifacts matching kind/name, optionally narrowed by app/model.
@@ -391,6 +406,7 @@ impl From<RegistryParts> for RegistryInner {
             artifact_app: parts.artifact_app,
             sources: parts.sources,
             warnings: parts.warnings,
+            scripts_cache: Default::default(),
         }
     }
 }

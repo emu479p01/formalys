@@ -31,7 +31,8 @@
 - **Scripts:** one `ctx` serves a whole save or function call. Code that set a value on `ctx` in one handler and relied on another handler not seeing it needs a change. `update()` in a function writes only the fields it set.
 - **Rollback to 1.9.1:** first take `parameters`, `recordTable` and `query` out of every function, in the Designer or with a package. 1.9.1 does not know them, and with one such function left **no application of the instance opens**. Your records stay as they are, and updating to 1.10.0 again opens the applications. Function tokens do not work in 1.9.1.
 - **Packages:** 1.9.1 refuses a package with these settings. Update the receiving instance first.
-@@76@@
+- **More than 4 MiB of script code:** 1.9.1 cannot load it. Do not go back once an instance holds more.
+- **Memory:** an instance with 1 MiB or more of scripts keeps two loaded script workers ready. See [How much code](scripts.md#how-much-code).
 
 ## Moving to 1.9.1
 

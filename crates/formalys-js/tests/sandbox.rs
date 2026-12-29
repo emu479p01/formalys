@@ -882,3 +882,70 @@ fn template_text_and_numbers_ending_in_a_dot_are_checked_as_the_language_reads_t
         );
     }
 }
+
+#[test]
+fn regular_expressions_and_method_names_may_use_reserved_words() {
+    let (mut run, errors) = load_errors(
+        r#"
+        const found = /process/.test("process");
+        const short = { process() { return 1; }, async fetch() {}, *require() {},
+          get module() { return 2; }, set module(v) {}, a: 1, crypto() {} };
+        class Job {
+          #process = 1
+          process() { return this.#process; }
+          static fetch() {}
+          get module() { return 1; }
+          set module(v) {}
+          async *require() {}
+          static async Buffer() {}
+          exports = 1
+          crypto() {}
+          static { this.x = 1; }
+        }
+        let a = 8, b = 2;
+        const division = a / b / a;
+        const after = [(a) / 2, [a][0] / 2, a++ / 2, "x".length / 1, `${a / 2}` / 1];
+        if (a) /fetch/.test("y");
+        const pick = a ? /process/ : /fetch/;
+        const cls = /[/]process\/fetch/gi.source.length > 0;
+        const tick = /`/.test("`");
+        const template = `process ${ /}`/.source } fetch`;
+        return [found, short.process(), new Job().process(), division, cls, tick, after.length];
+        "#,
+    );
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(
+        run.call("f").unwrap(),
+        json!([true, 1, 1, 0.5, true, true, 5])
+    );
+}
+
+#[test]
+fn a_reserved_word_is_found_beyond_regular_expressions_and_divisions() {
+    for (code, expected) in [
+        (
+            "const r = /`/;\nprocess.exit();\nconst t = `x`;",
+            "line 2: process",
+        ),
+        ("if (args) /`/.test(args);\nfetch(`x`);", "line 2: fetch"),
+        (
+            "const a = 1;\nconst b = a / process / a;",
+            "line 2: process",
+        ),
+        ("const o = {};\no.x++ / fetch / 1;", "line 2: fetch"),
+        ("const q = { a: 1 } / crypto / 1;", "line 1: crypto"),
+        ("{ }\n/`/.test('');\r\nrequire(`x`);", "line 3: require"),
+        ("const o = { process };", "line 1: process"),
+        ("const o = { [process]() {} };", "line 1: process"),
+        ("const o = { a: [1, fetch()] };", "line 1: fetch"),
+        ("const o = { a: fetch() };", "line 1: fetch"),
+        ("class A { x = fetch() }", "line 1: fetch"),
+        ("class A {\n m() { fetch() }\n}", "line 2: fetch"),
+        ("const a = {}; a.return / process / 1;", "line 1: process"),
+        ("x = y ? { } : fetch;", "line 1: fetch"),
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors.len(), 1, "{code}: {errors:?}");
+        assert!(errors[0].contains(expected), "{code}: {errors:?}");
+    }
+}
