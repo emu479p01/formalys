@@ -275,12 +275,18 @@
     throw new TypeError('SQLite3 can only bind numbers, strings, bigints, buffers, and null');
   }
 
+  // One `ctx` for a function call or save and everything it causes. A worker
+  // serves one request, so nothing on it reaches another.
+  let shared = null;
+  const context = (user) => (shared ??= new DataContext(user));
+
   let records = new Map(); // handle -> record of the running request
   let handles = 0;
 
   class Record {
     #ctx;
     #values = new Map();
+    #changed = new Set(); // fields set by script since the last load or save
     #handle = null;
     constructor(ctx, table) {
       this.#ctx = ctx;
@@ -305,6 +311,7 @@
     set(field, value) {
       assertField(this.table, field);
       this.#values.set(storageField(field), value);
+      this.#changed.add(storageField(field));
       return this;
     }
     setMany(data) { for (const [k, v] of Object.entries(data)) this.set(k, v); return this; }
@@ -322,7 +329,10 @@
         this.#handle = ++handles;
         records.set(this.#handle, this);
       }
-      this.load(host(op, { table: this.table.name, handle: this.#handle, values: this.dump() }).values);
+      const request = { table: this.table.name, handle: this.#handle, values: this.dump() };
+      if (op === 'update') request.changed = [...this.#changed];
+      this.load(host(op, request).values);
+      this.#changed.clear();
       return this;
     }
     // Internal: exchange stored values with the parent.
@@ -581,7 +591,7 @@
   // ---- requests ----
   function runHandlers(frame) {
     const table = tableNamed(frame.table);
-    const ctx = new DataContext(request.user);
+    const ctx = context(request.user);
     let record = frame.handle != null ? records.get(frame.handle) : undefined;
     if (!record || record.table !== table) {
       if (frame.kind === 'init') record = initRecord(ctx, table, frame.values, true);
@@ -650,7 +660,7 @@
       if (frame.t === 'dispatch') return ok(runHandlers(frame));
       const action = actions.get(frame.name);
       if (!action) throw Object.assign(new ValidationError(`Unknown action '${frame.name}'`), { statusCode: 404 });
-      const ctx = new DataContext(frame.user);
+      const ctx = context(frame.user);
       if (modes.get(frame.name) === 'async') {
         Promise.resolve(action(ctx, frame.args, services)).then(ok, no);
       } else {

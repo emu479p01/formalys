@@ -5,6 +5,7 @@ use formalys_js::{Dispatch, ScriptError, Worker};
 use rusqlite::Connection;
 use serde_json::Value;
 use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
 
 pub(crate) struct ScriptHooks<'a> {
     db: &'a Connection,
@@ -42,6 +43,47 @@ impl<'a> ScriptHooks<'a> {
             policy,
             crypto,
             source: RefCell::new(WorkerSource::Unloaded),
+        }
+    }
+
+    /// Remembers a write of this request, from the stored row before it to the
+    /// stored row after it.
+    pub(crate) fn note_write(&self, table: &str, before: &Record, after: &Record) {
+        self.with_worker(|worker| {
+            worker.writes.insert(
+                (table.into(), number(after, "id"), number(after, "sys_version")),
+                (fingerprint(before), fingerprint(after)),
+            );
+        });
+    }
+
+    /// Whether every change to the row since `version` was written by this
+    /// request, so `current` holds nothing from anyone else.
+    pub(crate) fn wrote_since(&self, table: &str, version: i64, current: &Record) -> bool {
+        let id = number(current, "id");
+        let mut next = number(current, "sys_version");
+        if version >= next {
+            return false;
+        }
+        self.with_worker(|worker| {
+            let mut expected = fingerprint(current);
+            while next > version {
+                match worker.writes.get(&(table.into(), id, next)) {
+                    Some(&(before, after)) if after == expected => expected = before,
+                    _ => return false,
+                }
+                next -= 1;
+            }
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    fn with_worker<T>(&self, work: impl FnOnce(&mut Worker) -> T) -> Option<T> {
+        match &mut *self.source.try_borrow_mut().ok()? {
+            WorkerSource::Owned(Some(worker)) => Some(work(worker)),
+            WorkerSource::Nested { worker, .. } => Some(work(worker)),
+            _ => None,
         }
     }
 
@@ -132,6 +174,19 @@ impl<'a> ScriptHooks<'a> {
         }
         Ok(())
     }
+}
+
+fn number(record: &Record, key: &str) -> i64 {
+    record.get(key).and_then(Value::as_i64).unwrap_or(0)
+}
+
+fn fingerprint(record: &Record) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    for (key, value) in record {
+        key.hash(&mut hasher);
+        value.to_string().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn hook_error(error: ScriptError) -> DataError {

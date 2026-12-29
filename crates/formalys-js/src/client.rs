@@ -109,6 +109,9 @@ pub struct Worker {
     asynchronous: Vec<String>,
     actions: Vec<String>,
     dead: bool,
+    /// Rows written during this request, keyed by table, id and row version:
+    /// a fingerprint of the row before and after that write.
+    pub writes: std::collections::HashMap<(String, i64, i64), (u64, u64)>,
 }
 
 /// Largest script program the worker accepts.
@@ -180,6 +183,7 @@ impl Worker {
             asynchronous: Vec::new(),
             actions: Vec::new(),
             dead: false,
+            writes: Default::default(),
         };
         // The program comes from the metadata store, not from a request, so it
         // has its own, larger bound.
