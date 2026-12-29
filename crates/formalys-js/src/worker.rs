@@ -15,7 +15,7 @@ use serde_json::value::RawValue;
 
 use crate::client::LOAD_BYTES;
 use crate::protocol::{read_frame, write_frame};
-use crate::{Limits, sandbox, web_url};
+use crate::{Limits, sandbox, source_check, web_url};
 
 const PRELUDE: &str = include_str!("prelude.js");
 
@@ -111,6 +111,8 @@ fn run(limits: Limits, program: &str) -> Result<(), (&'static str, String)> {
             web_url::parts(&input, base.as_deref())
         });
         let query = Function::new(ctx.clone(), |input: String| web_url::query(&input));
+        let check = Function::new(ctx.clone(), |code: String| source_check::check(&code));
+        io.set("check", check.map_err(engine)?).map_err(engine)?;
         io.set("url", url.map_err(engine)?).map_err(engine)?;
         io.set("query", query.map_err(engine)?).map_err(engine)?;
         io.set("send", send.map_err(engine)?).map_err(engine)?;

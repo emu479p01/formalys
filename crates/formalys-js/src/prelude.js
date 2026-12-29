@@ -463,54 +463,11 @@
     loadErrors.push({ kind, name: unit.name, error: `${label} '${unit.name}': ${message}` });
   };
 
-  // The tokens of the code, without comments. The literal text of a template
-  // string is skipped; the code inside `${...}` is kept.
-  function codeTokens(code) {
-    const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[A-Za-z_$][\w$]*|\d[\d_]*(?:\.\d[\d_]*|\.)?|[^\s]/g;
-    // The rest of a template's text, up to its end or the next substitution.
-    const text = /(?:\\[\s\S]|\$(?!\{)|[^\\`$])*(`|\$\{)/y;
-    const braces = []; // for each open brace: does it close a substitution?
-    const source = [];
-    let match;
-    while ((match = tokens.exec(code))) {
-      const token = match[0];
-      if (token.startsWith('//') || token.startsWith('/*')) continue;
-      if (token === '{') braces.push(false);
-      const resumes = token === '}' && braces.pop();
-      if (resumes) match[0] = '`';
-      source.push(match);
-      if (token !== '`' && !resumes) continue;
-      text.lastIndex = tokens.lastIndex;
-      const end = text.exec(code)?.[1];
-      // A backtick that nothing closes is not a template: leave what follows.
-      if (!end) continue;
-      if (end === '${') braces.push(true);
-      tokens.lastIndex = text.lastIndex;
-    }
-    return source;
-  }
-
-  // Product programs reject unsupported integrations at publication. Strip
-  // comments and quoted strings before scanning, preserving source line offsets.
+  // Product programs reject unsupported integrations at publication.
   function checkSource(unit) {
     if (!program.authorizeCreate) return;
-    const source = codeTokens(unit.code);
-    const forbidden = new Set(['require', 'process', 'module', 'exports', 'import', 'fetch', 'XMLHttpRequest',
-      'WebSocket', 'fs', 'Buffer', 'setTimeout', 'setInterval', 'Intl', 'TextEncoder',
-      'TextDecoder', 'structuredClone', 'crypto', 'eval', 'Function', 'globalThis']);
-    for (let i = 0; i < source.length; ++i) {
-      const { 0: token, index } = source[i];
-      const before = source[i - 1]?.[0];
-      const next = source[i + 1]?.[0];
-      const member = source[i + 2]?.[0];
-      // `row.URL`, `row?.URL` and `{ URL: 1 }` only name a property. `...URL` does not.
-      if ((before === '.' && source[i - 2]?.[0] !== '.') || (next === ':' && (before === '{' || before === ','))) continue;
-      if (forbidden.has(token) || (token === 'kernel' && !(next === '.' && ['actions', 'events', 'hooks'].includes(member)))) {
-        const line = unit.code.slice(0, index).split(/\n|\r/).length;
-        const name = token === 'kernel' && next === '.' ? `kernel.${member}` : token;
-        throw new ScriptUnsupportedError(`line ${line}: ${name} is not available in the isolated script runtime`);
-      }
-    }
+    const found = io.check(unit.code);
+    if (found) throw new ScriptUnsupportedError(`${found} is not available in the isolated script runtime`);
   }
 
   for (const script of program.scripts) {

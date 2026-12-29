@@ -7,6 +7,7 @@ mod client;
 mod program;
 mod protocol;
 pub mod sandbox;
+mod source_check;
 mod web_url;
 mod worker;
 
