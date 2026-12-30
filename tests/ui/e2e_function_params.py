@@ -65,7 +65,7 @@ def publish(page):
                  ], **record),
         function("SALES_Refuse", "Refuse", "class ValidationError extends Error {} throw new ValidationError('Not allowed now');",
                  parameters=[{"name": "note", "label": "Note", "type": "string"}], **record),
-        function("SALES_Quiet", "Quiet", "return { ok: true };", **record),
+        function("SALES_Quiet", "Quiet", "return { ok: true, reference: 'DEMO-001' };", **record),
         function("SALES_Loud", "Loud", "return { ok: true, reference: 'DEMO-001' };", **record),
         function("SALES_Silent", "Silent", "const unused = 1;", **record),
         function("SALES_Remove", "Remove request",
