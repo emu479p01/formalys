@@ -10,7 +10,7 @@ Every released version, newest first. Each version links to its release notes.
 
 | Version | Date | Summary |
 |---|---|---|
-| [1.11.0](docs/releases/1.11.0.md) | 2026-12-30 | Function results stay behind View details, attachments show who added them, and the Designer and the role list show only what you need. |
+| [1.11.0](docs/releases/1.11.0.md) | 2026-12-31 | Function results stay behind View details, attachments show who added them, and the Designer and the role list show only what you need. |
 | [1.10.0](docs/releases/1.10.0.md) | 2026-12-30 | Form buttons work with the open record, functions declare what they need, and other systems run functions with a token. |
 | [1.9.1](docs/releases/1.9.1.md) | 2026-12-29 | Scripts and functions can fill read-only fields, and the Settings tabs on a phone show that there are more. |
 | [1.9.0](docs/releases/1.9.0.md) | 2026-12-29 | A Designer list that folds, web addresses in scripts, script errors shown before you confirm an import, and a guide for programs that read views. |
