@@ -1,12 +1,14 @@
 //! Metadata package export/import and vendor licence administration.
-use super::designer::{load_registry, may_change, preview_for, refusal, still_signed_in, store};
+use super::designer::{
+    Drafted, draft_preview, keep_preview, load_registry, may_change, refusal, signed_in_now, store,
+};
 use crate::access::DesignChange;
 use crate::auth::recheck::{Need, write_tx};
 use crate::auth::{Caller, SessionBinding};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::limits::METADATA_PACKAGE;
 use crate::http::state::AppState;
-use crate::js::check::checked;
+use crate::js::check::ScriptChecks;
 use crate::meta::license::LicenseError;
 use crate::meta::{self, AppModel, ArtifactId, PackageOrigin, metadata_revision};
 use axum::body::Bytes;
@@ -452,9 +454,10 @@ async fn import_preview(
         ));
     }
     let db_state = state.clone();
-    checked(&state, move |db, checks| {
-            let mut caller = caller.clone();
-            still_signed_in(db, &mut caller, session.as_ref(), checks)?;
+    let who = caller.clone();
+    let drafted = state
+        .beside(move |db| {
+            let caller = who;
             if !caller.is_owner
                 && !crate::access::has_any_customize(db, caller.account_id, false)
             {
@@ -493,14 +496,16 @@ async fn import_preview(
                     "Packages cannot transfer licences or installation identity",
                 ));
             }
-            let stored = store(&db_state).load(db)?;
+            // One reading of the workspace for the merge and the preview.
+            let workspace = meta::read_workspace(db)?;
+            let stored = &workspace.artifacts;
             let scope_type = pkg
                 .pointer("/scope/type")
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let mut operations = Vec::new();
             if scope_type == "models" {
-                operations = meta::package::model_package_operations(&pkg, &stored).map_err(
+                operations = meta::package::model_package_operations(&pkg, stored).map_err(
                     |error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "package", error),
                 )?;
                 for operation in &operations {
@@ -624,15 +629,53 @@ async fn import_preview(
                 models: models.clone(),
                 checksum: checksum.clone(),
             };
-            let (status, Json(mut value)) =
-                preview_for(&db_state, db, &caller, change_set, Some(origin), checks)?;
+            let mut checks = ScriptChecks::unlocked(&db_state.instance.state_dir);
+            let drafted = draft_preview(
+                &db_state,
+                db,
+                &caller,
+                change_set,
+                workspace,
+                Some(origin.clone()),
+                &mut checks,
+            )?;
+            Ok(Uploaded {
+                drafted,
+                origin,
+                summary: json!({
+                    "scope": pkg.get("scope"),
+                    "frameworkVersion": pkg.get("frameworkVersion"),
+                    "exportedAt": pkg.get("exportedAt"),
+                    "artifactCount": pkg.get("artifacts").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+                }),
+                replaced: pkg.pointer("/scope/models").cloned(),
+                scope_type: scope_type.to_string(),
+            })
+        })
+        .await?;
+    let db_state = state.clone();
+    state
+        .db(move |db| {
+            let Uploaded {
+                drafted,
+                origin,
+                summary,
+                replaced,
+                scope_type,
+            } = drafted;
+            let app = origin.app.as_str();
+            let session = session.as_ref().map(|value| &value.0);
+            signed_in_now(db, &caller, session)?;
+            require_package(&db_state, db, &caller, app)?;
+            let (status, Json(mut value), stored) =
+                keep_preview(&db_state, db, &caller, session, drafted)?;
             meta::license::record_package_audit(
                 db,
                 caller.account_id,
                 "metadata.import.preview",
-                &app,
-                &models,
-                &checksum,
+                app,
+                &origin.models,
+                &origin.checksum,
                 if status == StatusCode::OK {
                     "success"
                 } else {
@@ -642,21 +685,16 @@ async fn import_preview(
             if status != StatusCode::OK {
                 return Ok((status, Json(value)));
             }
-            value["package"] = json!({
-                "scope": pkg.get("scope"),
-                "frameworkVersion": pkg.get("frameworkVersion"),
-                "exportedAt": pkg.get("exportedAt"),
-                "artifactCount": pkg.get("artifacts").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-            });
+            value["package"] = summary;
             let manifest = stored.iter().find(|item| {
                 item.get("kind").and_then(Value::as_str) == Some("app")
-                    && item.get("name").and_then(Value::as_str) == Some(app.as_str())
+                    && item.get("name").and_then(Value::as_str) == Some(app)
             });
             let listed = |from: Option<&Value>| -> Vec<Value> {
                 from.and_then(Value::as_array).cloned().unwrap_or_default()
             };
             let local = listed(manifest.and_then(|item| item.get("models")));
-            let replaced = listed(pkg.pointer("/scope/models"));
+            let replaced = listed(replaced.as_ref());
             let preserved: Vec<&Value> = local
                 .iter()
                 .filter(|model| {
@@ -673,14 +711,23 @@ async fn import_preview(
                 .iter()
                 .filter_map(|model| serde_json::from_value::<AppModel>(model.clone()).ok())
                 .map(|model| {
-                    let status = meta::license::status(db, &app, &model, meta::license::now_ms());
+                    let status = meta::license::status(db, app, &model, meta::license::now_ms());
                     json!({ "model": model.name, "license": status.to_json() })
                 })
                 .collect();
             value["licenseStatus"] = json!(license_status);
             Ok((status, Json(value)))
         })
-    .await
+        .await
+}
+
+/// A package that was read and previewed, and not yet remembered.
+struct Uploaded {
+    drafted: Drafted,
+    origin: PackageOrigin,
+    summary: Value,
+    replaced: Option<Value>,
+    scope_type: String,
 }
 
 async fn apps_models(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {

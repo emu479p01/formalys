@@ -10,7 +10,8 @@ use crate::{
         error::{ApiError, ApiResult},
         state::AppState,
     },
-    meta::{self, ChangeSetPreview},
+    js::check::ScriptChecks,
+    meta::{self, ChangeSetPreview, Registry, RegistryError},
     system::backup,
 };
 use axum::{
@@ -40,51 +41,61 @@ struct RemoveBody {
     backup: String,
 }
 
-/// The metadata change that removes the app, as the commit sees it.
+/// The metadata change that removes the app.
 struct Change {
-    stored: Vec<Value>,
     change_set: Value,
     preview: ChangeSetPreview,
 }
 
-fn check_app(state: &AppState, db: &Connection, app: &str) -> ApiResult<Change> {
+/// Whether there is such an app to remove.
+fn check_app(state: &AppState, db: &Connection, app: &str) -> ApiResult<()> {
     if app == "system" {
         return Err(ApiError::invalid("system", "Cannot delete system app"));
     }
-    let store = super::designer::store(state);
-    let registry = store.ensure_loaded(db).map_err(|_| ApiError::internal())?;
-    if registry.app(app).is_none() {
-        return Err(ApiError::not_found());
-    }
-    let stored = store.load(db)?;
-    let change_set = json!({
-        "version": 1,
-        "baseRevision": meta::metadata_revision(&stored),
-        "source": "designer",
-        "operations": [{"op": "delete", "kind": "app", "name": app}],
-    });
-    let preview = meta::preview_change_set(&stored, &change_set, true);
-    Ok(Change {
-        stored,
-        change_set,
-        preview,
-    })
-}
-
-/// What keeps the app: metadata that would not load without it, then its data.
-fn plan(state: &AppState, db: &Connection, app: &str, change: &Change) -> ApiResult<Plan> {
     let registry = super::designer::store(state)
         .ensure_loaded(db)
         .map_err(|_| ApiError::internal())?;
-    let after = &change.preview.candidate_artifacts;
-    let (after_registry, errors) = meta::preview_registry(after);
+    if registry.app(app).is_none() {
+        return Err(ApiError::not_found());
+    }
+    Ok(())
+}
+
+fn change_of(stored: &[Value], app: &str) -> Change {
+    let change_set = json!({
+        "version": 1,
+        "baseRevision": meta::metadata_revision(stored),
+        "source": "designer",
+        "operations": [{"op": "delete", "kind": "app", "name": app}],
+    });
+    let preview = meta::preview_change_set(stored, &change_set, true);
+    Change {
+        change_set,
+        preview,
+    }
+}
+
+/// What keeps the app: metadata that would not load without it, then its data.
+/// `after` is the registry of what remains, with what did not load.
+fn plan(
+    state: &AppState,
+    db: &Connection,
+    app: &str,
+    change: &Change,
+    stored: &[Value],
+    after: (&Registry, &[RegistryError]),
+) -> ApiResult<Plan> {
+    let registry = super::designer::store(state)
+        .ensure_loaded(db)
+        .map_err(|_| ApiError::internal())?;
+    let (after_registry, errors) = after;
     let mut plan = removal::plan(
         db,
         &state.instance.state_dir,
         &registry,
-        &change.stored,
-        after,
-        &after_registry,
+        stored,
+        &change.preview.candidate_artifacts,
+        after_registry,
         app,
     )
     .map_err(|_| ApiError::internal())?;
@@ -121,8 +132,11 @@ async fn preview(
             if !store::is_owner(db, caller.account_id)? {
                 return Err(ApiError::forbidden());
             }
-            let change = check_app(&db_state, db, &app)?;
-            let plan = plan(&db_state, db, &app, &change)?;
+            check_app(&db_state, db, &app)?;
+            let stored = super::designer::store(&db_state).load(db)?;
+            let change = change_of(&stored, &app);
+            let (after, errors) = meta::preview_registry(&change.preview.candidate_artifacts);
+            let plan = plan(&db_state, db, &app, &change, &stored, (&after, &errors))?;
             let tables: Vec<Value> = plan
                 .tables
                 .iter()
@@ -179,6 +193,10 @@ fn backup_required() -> ApiError {
     )
 }
 
+fn recent_backup(name: &str) -> bool {
+    backup::created_at(name).is_some_and(|at| auth::crypto::now() - at <= BACKUP_MAX_AGE_SECS)
+}
+
 async fn remove(
     State(state): State<AppState>,
     caller: Caller,
@@ -220,9 +238,7 @@ async fn remove(
             Ok(())
         })
         .await?;
-    let recent = backup::created_at(&body.backup)
-        .is_some_and(|at| auth::crypto::now() - at <= BACKUP_MAX_AGE_SECS);
-    if !recent {
+    if !recent_backup(&body.backup) {
         return Err(backup_required());
     }
     // The set is checked again in full now, not only remembered as checked.
@@ -238,24 +254,91 @@ async fn remove(
     if !usable {
         return Err(backup_required());
     }
+    // The script check of what remains takes seconds: it runs before the lock.
+    let db_state = state.clone();
+    let (who, name) = (caller.clone(), app.clone());
+    let (gate, ready) = state
+        .beside(move |db| {
+            let ready = prepare_removal(&db_state, db, &who, &name);
+            Ok((gate, ready))
+        })
+        .await?;
+    let ready = ready?;
     let db_state = state.clone();
     let answer = state
         .db(move |db| {
             let _gate = gate;
-            let change = check_app(&db_state, db, &app)?;
             remove_now(
                 &db_state,
                 db,
                 &caller,
                 session.as_ref().map(|session| &session.0),
                 &app,
-                &change,
+                ready,
                 &body.backup,
             )
         })
         .await?;
     runs.recheck(None);
     Ok(Json(answer))
+}
+
+/// A removal that is checked and not yet written.
+struct Ready {
+    change: Change,
+    prepared: meta::Prepared,
+}
+
+fn blocked(blockers: &[String]) -> ApiError {
+    ApiError::conflict("blocked", blockers.join("; "))
+}
+
+fn stale() -> ApiError {
+    ApiError::conflict("stale_revision", "Workspace changed; try the removal again")
+}
+
+fn removal_refused(caller: &Caller, error: meta::ApplyError) -> ApiError {
+    match error {
+        meta::ApplyError::StaleRevision => stale(),
+        meta::ApplyError::Script(message) => super::designer::apply_script_refused(caller, message),
+        meta::ApplyError::ScriptUnavailable => super::designer::script_unavailable(),
+        _ => ApiError::internal(),
+    }
+}
+
+fn prepare_removal(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    app: &str,
+) -> ApiResult<Ready> {
+    check_app(state, db, app)?;
+    let workspace = meta::read_workspace(db)?;
+    let change = change_of(&workspace.artifacts, app);
+    // Metadata that would not load can never be committed.
+    if !change.preview.valid || !change.preview.registry_errors.is_empty() {
+        let (after, errors) = meta::preview_registry(&change.preview.candidate_artifacts);
+        let found = plan(
+            state,
+            db,
+            app,
+            &change,
+            &workspace.artifacts,
+            (&after, &errors),
+        )?;
+        return Err(blocked(&found.blockers));
+    }
+    let applied = meta::Applied {
+        account_id: caller.account_id,
+        source: "removal",
+        change_set: &change.change_set,
+        preview: &change.preview,
+    };
+    let mut checks = ScriptChecks::unlocked(&state.instance.state_dir);
+    let prepared = super::designer::store(state)
+        .prepare_apply(workspace, &applied, &mut checks)
+        .map_err(|error| removal_refused(caller, error))?;
+    Ok(Ready { change, prepared })
 }
 
 /// One IMMEDIATE transaction: the right and the blockers are read inside it, and
@@ -266,27 +349,26 @@ fn remove_now(
     caller: &Caller,
     session: Option<&SessionBinding>,
     app: &str,
-    change: &Change,
+    ready: Ready,
     backup: &str,
 ) -> ApiResult<Value> {
-    let blocked = |blockers: &[String]| ApiError::conflict("blocked", blockers.join("; "));
-    // Metadata that would not load can never be committed.
-    let first = plan(state, db, app, change)?;
-    if !change.preview.valid || !change.preview.registry_errors.is_empty() {
-        return Err(blocked(&first.blockers));
-    }
+    let Ready { change, prepared } = ready;
     auth::recheck::seam::run(&state.instance.state_dir, "app_remove", db);
     let refusal: RefCell<Option<ApiError>> = RefCell::new(None);
     let planned: RefCell<Option<Plan>> = RefCell::new(None);
     let mut removed = removal::Removed::default();
     let dir = state.instance.state_dir.clone();
-    let applied = super::designer::store(state).apply_checked_with(
+    let applied = meta::Applied {
+        account_id: caller.account_id,
+        source: "removal",
+        change_set: &change.change_set,
+        preview: &change.preview,
+    };
+    let committed = super::designer::store(state).commit_prepared(
         db,
-        caller.account_id,
-        "removal",
-        &change.change_set,
-        &change.preview,
-        &|tx, _| {
+        prepared,
+        &applied,
+        &|tx, stored, after| {
             let allowed = (|| -> ApiResult<Plan> {
                 auth::still_signed_in(tx, caller, session)?;
                 if !crate::access::account_enabled(tx, caller.account_id)
@@ -294,7 +376,10 @@ fn remove_now(
                 {
                     return Err(ApiError::forbidden());
                 }
-                let plan = plan(state, tx, app, change)?;
+                if !recent_backup(backup) {
+                    return Err(backup_required());
+                }
+                let plan = plan(state, tx, app, &change, stored, (after, &[]))?;
                 if !plan.blockers.is_empty() {
                     return Err(blocked(&plan.blockers));
                 }
@@ -311,7 +396,6 @@ fn remove_now(
                 }
             }
         },
-        None,
         |tx| {
             let Some(plan) = planned.borrow_mut().take() else {
                 return Err(rusqlite::Error::ExecuteReturnedResults);
@@ -337,16 +421,13 @@ fn remove_now(
             Ok(())
         },
     );
-    if let Err(error) = applied {
+    if let Err(error) = committed {
         return Err(match error {
             meta::ApplyError::Refused => {
                 denied(db, caller.account_id);
                 refusal.into_inner().unwrap_or_else(ApiError::forbidden)
             }
-            meta::ApplyError::StaleRevision => {
-                ApiError::conflict("stale_revision", "Workspace changed; try the removal again")
-            }
-            _ => ApiError::internal(),
+            other => removal_refused(caller, other),
         });
     }
     // Committed: the files nothing refers to any more.

@@ -111,14 +111,54 @@ pub fn scoped_revision(artifacts: &[Value], visible: &dyn Fn(&Value) -> bool) ->
 
 /// SHA-256 of artifacts ordered by kind:name, with object keys sorted.
 pub fn metadata_revision(artifacts: &[Value]) -> String {
-    let mut ordered = artifacts.to_vec();
-    ordered.sort_by(|a, b| {
-        let left = ArtifactId::of(a).map(|id| id.key()).unwrap_or_default();
-        let right = ArtifactId::of(b).map(|id| id.key()).unwrap_or_default();
-        left.cmp(&right)
+    let mut ordered: Vec<&Value> = artifacts.iter().collect();
+    ordered.sort_by_cached_key(|artifact| {
+        ArtifactId::of(artifact)
+            .map(|id| id.key())
+            .unwrap_or_default()
     });
-    let payload = canonical_json(&Value::Array(ordered));
-    format!("{:x}", Sha256::digest(payload.as_bytes()))
+    revision_of(&ordered)
+}
+
+/// Hashes the canonical JSON as it is written, so that a large workspace is not
+/// copied first.
+fn revision_of(ordered: &[&Value]) -> String {
+    let mut out = std::io::BufWriter::with_capacity(1 << 16, HashWriter(Sha256::new()));
+    let sorted: Vec<Sorted> = ordered.iter().map(|value| Sorted(value)).collect();
+    // Writing into a hash cannot fail, and every `Value` serializes.
+    let _ = serde_json::to_writer(&mut out, &sorted);
+    let _ = std::io::Write::flush(&mut out);
+    let hash = out.into_parts().0.0;
+    format!("{:x}", hash.finalize())
+}
+
+struct HashWriter(Sha256);
+
+impl std::io::Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A value that serializes with its object keys sorted.
+struct Sorted<'a>(&'a Value);
+
+impl Serialize for Sorted<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Array(items) => serializer.collect_seq(items.iter().map(Sorted)),
+            Value::Object(map) => {
+                let mut entries: Vec<_> = map.iter().collect();
+                entries.sort_by_key(|(key, _)| *key);
+                serializer.collect_map(entries.into_iter().map(|(key, value)| (key, Sorted(value))))
+            }
+            other => other.serialize(serializer),
+        }
+    }
 }
 
 fn placement(artifact: &Value) -> Value {
@@ -543,5 +583,27 @@ pub fn preview_change_set_scoped(
         diff,
         schema_effects,
         candidate_artifacts: working,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The revision is stored in previews and compared by clients: the streamed
+    /// form must be the bytes of the sorted JSON text.
+    #[test]
+    fn revision_is_the_hash_of_the_sorted_json_text() {
+        let long = "x\u{e01}\"\n\u{1}".repeat(30_000);
+        let artifacts = vec![
+            serde_json::json!({"name":"b","kind":"script","code":long,"n":[1.5,-2,true,null,1e300]}),
+            serde_json::json!({"name":"a","kind":"enum","z":{"b":{},"a":[]}}),
+        ];
+        let ordered = Value::Array(vec![artifacts[1].clone(), artifacts[0].clone()]);
+        let text = canonical_json(&ordered);
+        assert_eq!(
+            metadata_revision(&artifacts),
+            format!("{:x}", Sha256::digest(text.as_bytes()))
+        );
     }
 }

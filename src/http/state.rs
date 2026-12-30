@@ -5,7 +5,7 @@ use crate::{
     http::error::{ApiError, ApiResult},
     meta::{MetaStore, store_for},
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -55,6 +55,34 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         work();
+    }
+    /// Runs long work that must not keep others from saving, on a connection of
+    /// its own. What it reads can change meanwhile: whatever it decides is
+    /// checked again by a short [`Self::db`] call.
+    pub(crate) async fn beside<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> ApiResult<T> + Send + 'static,
+    ) -> ApiResult<T> {
+        let meta = self.meta.clone();
+        // Only the writer loads the live registry, so an older read never replaces it.
+        self.db(move |db| {
+            let _ = meta.ensure_loaded(db);
+            Ok(())
+        })
+        .await?;
+        let path = self.instance.state_dir.join("web.db");
+        tokio::task::spawn_blocking(move || {
+            let mut db = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            db.execute_batch(
+                "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=5000;",
+            )?;
+            work(&mut db)
+        })
+        .await
+        .map_err(|_| ApiError::internal())?
     }
     /// Run database work off the async threads. Never wait on a network inside.
     pub async fn db<T: Send + 'static>(

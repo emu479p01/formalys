@@ -49,7 +49,7 @@ pub(crate) fn during_check(state_dir: &std::path::Path) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
-        .find(|(dir, _)| dir == state_dir)
+        .rfind(|(dir, _)| dir == state_dir)
         .map(|(_, hook)| hook.clone());
     if let Some(hook) = hook {
         hook();

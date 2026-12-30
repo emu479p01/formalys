@@ -2,48 +2,17 @@
 //! meanwhile, and a change made during the check is never overtaken by it.
 #[path = "common/auth.rs"]
 mod auth;
+#[path = "common/held.rs"]
+mod held;
 #[path = "common/js.rs"]
 mod js;
 
 use auth::*;
 use axum::http::StatusCode;
+use held::Held;
 use js::*;
 use serde_json::{Value, json};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-/// Holds the next script check of the instance until the test lets it go.
-struct Held {
-    started: Receiver<()>,
-    release: Sender<()>,
-}
-
-impl Held {
-    fn next_check(dir: &Dir) -> Self {
-        let (started_in, started) = channel();
-        let (release, release_in) = channel::<()>();
-        let once = Arc::new(Mutex::new(Some((started_in, release_in))));
-        formalys::js::test_seam::on_check(dir.path(), move || {
-            let first = once.lock().unwrap().take();
-            if let Some((started, release)) = first {
-                started.send(()).unwrap();
-                let _ = release.recv_timeout(Duration::from_secs(30));
-            }
-        });
-        Self { started, release }
-    }
-
-    async fn wait(&self) {
-        for _ in 0..3000 {
-            if self.started.try_recv().is_ok() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("no script check started");
-    }
-}
 
 fn rules(code: &str) -> Value {
     json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Base","layer":"DEV","code":code})
@@ -136,7 +105,7 @@ fn disable_accounts(dir: &Dir) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_is_saved_while_a_preview_is_checked() {
     let (dir, app, owner) = site("check-preview-save").await;
-    let held = Held::next_check(&dir);
+    let held = Held::next_check(dir.path());
     let previewed = preview(&app, &owner).await;
     held.wait().await;
     saves(&app, &owner).await;
@@ -150,7 +119,7 @@ async fn a_record_is_saved_while_a_preview_is_checked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_workspace_change_during_the_check_makes_the_preview_stale() {
     let (dir, app, owner) = site("check-preview-stale").await;
-    let held = Held::next_check(&dir);
+    let held = Held::next_check(dir.path());
     let previewed = preview(&app, &owner).await;
     held.wait().await;
     publish(&app, &owner, kind("SALES_Kind")).await;
@@ -163,7 +132,7 @@ async fn a_workspace_change_during_the_check_makes_the_preview_stale() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_right_lost_during_the_check_refuses_the_preview() {
     let (dir, app, owner) = site("check-preview-right").await;
-    let held = Held::next_check(&dir);
+    let held = Held::next_check(dir.path());
     let previewed = preview(&app, &owner).await;
     held.wait().await;
     disable_accounts(&dir);
@@ -176,7 +145,7 @@ async fn a_right_lost_during_the_check_refuses_the_preview() {
 async fn a_workspace_change_during_the_check_of_a_confirmation_applies_nothing() {
     let (dir, app, owner) = site("check-apply-stale").await;
     let previewed = preview(&app, &owner).await.await.unwrap();
-    let held = Held::next_check(&dir);
+    let held = Held::next_check(dir.path());
     let applied = apply(&app, &owner, &previewed);
     held.wait().await;
     saves(&app, &owner).await;
@@ -193,7 +162,7 @@ async fn a_workspace_change_during_the_check_of_a_confirmation_applies_nothing()
 async fn a_right_lost_during_the_check_of_a_confirmation_applies_nothing() {
     let (dir, app, owner) = site("check-apply-right").await;
     let previewed = preview(&app, &owner).await.await.unwrap();
-    let held = Held::next_check(&dir);
+    let held = Held::next_check(dir.path());
     let applied = apply(&app, &owner, &previewed);
     held.wait().await;
     disable_accounts(&dir);
@@ -206,7 +175,7 @@ async fn a_right_lost_during_the_check_of_a_confirmation_applies_nothing() {
 async fn a_sign_out_during_the_check_of_a_confirmation_applies_nothing() {
     let (dir, app, owner) = site("check-apply-sign-out").await;
     let previewed = preview(&app, &owner).await.await.unwrap();
-    let held = Held::next_check(&dir);
+    let held = Held::next_check(dir.path());
     let applied = apply(&app, &owner, &previewed);
     held.wait().await;
     let out = post(&app, &owner, "/api/logout", json!({})).await.unwrap();
@@ -242,7 +211,7 @@ async fn a_package_preview_is_stale_when_its_code_is_published_during_the_check(
     .await
     .json();
     replace(&app, &owner, old).await;
-    let held = Held::next_check(&dir);
+    let held = Held::next_check(dir.path());
     let previewed = post(
         &app,
         &owner,
@@ -260,7 +229,7 @@ async fn a_package_preview_is_stale_when_its_code_is_published_during_the_check(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_is_saved_while_code_published_directly_is_checked() {
     let (dir, app, owner) = site("check-create-save").await;
-    let held = Held::next_check(&dir);
+    let held = Held::next_check(dir.path());
     let made = post(&app, &owner, "/api/designer/artifacts", kind("SALES_Kind"));
     held.wait().await;
     saves(&app, &owner).await;
@@ -334,7 +303,7 @@ async fn a_record_is_saved_while_a_staged_change_is_checked() {
     let artifact = rules("kernel.events.on('SALES_Customer', 'onUpdating', (e) => {});");
     let set = json!({"version":1,"baseRevision":workspace["revision"],
         "operations":[{"op":"upsert","kind":"script","name":"SALES_Rules","artifact":artifact}]});
-    let held = Held::next_check(&dir);
+    let held = Held::next_check(dir.path());
     let staged = {
         let app = app.clone();
         tokio::spawn(async move { with_token(&app, &token, "/api/v1/ai/proposals", set).await })
@@ -344,4 +313,89 @@ async fn a_record_is_saved_while_a_staged_change_is_checked() {
     held.release.send(()).unwrap();
     let (status, body) = staged.await.unwrap();
     assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// An exported package whose code differs from what the site runs afterwards.
+async fn package_of_new_code(app: &axum::Router, owner: &str) -> Value {
+    replace(
+        app,
+        owner,
+        rules("kernel.events.on('SALES_Customer', 'onUpdating', (e) => {});"),
+    )
+    .await;
+    let package = send(
+        app,
+        "GET",
+        "/api/designer/packages/app/sales/export",
+        None,
+        Some(owner),
+        None,
+    )
+    .await
+    .json();
+    replace(
+        app,
+        owner,
+        rules("kernel.events.on('SALES_Customer', 'onInserting', (e) => {});"),
+    )
+    .await;
+    package
+}
+
+const IMPORT: &str = "/api/designer/packages/import/preview";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_is_saved_while_a_package_is_prepared_and_confirmed() {
+    let (dir, app, owner) = site("check-package-save").await;
+    let package = package_of_new_code(&app, &owner).await;
+    let held = Held::next_check(dir.path());
+    let previewed = post(&app, &owner, IMPORT, package);
+    held.wait().await;
+    saves(&app, &owner).await;
+    held.release.send(()).unwrap();
+    let previewed = previewed.await.unwrap();
+    let held = Held::next_check(dir.path());
+    let applied = apply(&app, &owner, &previewed);
+    held.wait().await;
+    saves(&app, &owner).await;
+    held.release.send(()).unwrap();
+    let reply = applied.await.unwrap();
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_during_the_preparation_of_a_package_keeps_no_preview() {
+    let (dir, app, owner) = site("check-package-sign-out").await;
+    let package = package_of_new_code(&app, &owner).await;
+    let held = Held::next_check(dir.path());
+    let previewed = post(&app, &owner, IMPORT, package);
+    held.wait().await;
+    let out = post(&app, &owner, "/api/logout", json!({})).await.unwrap();
+    assert!(out.status.is_success(), "{}", out.status);
+    held.release.send(()).unwrap();
+    let reply = previewed.await.unwrap();
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.json());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_confirmations_of_one_preview_apply_once() {
+    let (dir, app, owner) = site("check-apply-twice").await;
+    let previewed = preview(&app, &owner).await.await.unwrap();
+    let count = || {
+        let db = rusqlite::Connection::open(dir.path().join("web.db")).unwrap();
+        db.query_row("SELECT COUNT(*) FROM FW_ChangeSetAudit", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let before = count();
+    let held = Held::next_check(dir.path());
+    let first = apply(&app, &owner, &previewed);
+    held.wait().await;
+    let second = apply(&app, &owner, &previewed).await.unwrap();
+    assert_eq!(second.status, StatusCode::OK, "{}", second.json());
+    held.release.send(()).unwrap();
+    let first = first.await.unwrap();
+    assert_eq!(first.status, StatusCode::GONE, "{}", first.json());
+    assert_eq!(count(), before + 1);
 }
