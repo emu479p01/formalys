@@ -60,15 +60,38 @@ A function with a query also takes `{"query": {"filters": [{"field": "status", "
 | Answer | Meaning |
 |---|---|
 | `200` | The function ran. The body is what it returned |
+| `400` | The `Idempotency-Key` is not 1 to 200 visible ASCII characters (code `invalid_idempotency_key`), or the request is not readable |
 | `401` | Token missing, wrong, expired or revoked |
 | `404` | The token or its account may not run this function, or it does not exist |
-| `422` | A value was refused, or the function refused the work. `error` says why. A transactional function saved nothing; an async function keeps the transactions it had finished |
+| `409` | Code `key_in_progress`: a call with this key has started and has no stored answer. Code `answer_not_stored`: it ran, but its answer was too large to keep. In both cases check the outcome; the function is not run again |
+| `422` | A value was refused, or the function refused the work. `error` says why. A transactional function saved nothing; an async function keeps the transactions it had finished. Code `key_reused`: the key was used with other arguments |
 | `429` | Too many calls. Wait for the seconds in `Retry-After` |
 
 - **Limits:** one call at a time and 120 calls a minute for each token, and two calls at a time for all tokens of the instance together.
 - **`429`:** the code `rate_limit` means that this token is over its own limit. `busy` means that calls of other tokens are using both places. Wait for `Retry-After` in both cases. An async function may keep its place for about a minute.
-- **Sending again:** a call without an answer may still have run. Formalys does not recognise a repeated call, so let the function look for an outside reference number before it creates a record.
 - **Not possible:** functions that take images.
+
+**3. Send a call again safely**
+
+A call without an answer may still have run. To send it again without running it twice, give each piece of work its own key, such as an order number or a random UUID, and send it with the first call and with every repeat:
+
+```bash
+curl -sS https://forms.example.com/api/v1/functions/SALES_Reject \
+  -H "Authorization: Bearer $FORMALYS_FUNCTION_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: reject-42-7c1d" \
+  -d '{"recordId": 42, "reason": "Budget used up"}'
+```
+
+- The key is 1 to 200 visible ASCII characters, without spaces. It counts for one token and one function.
+- For 24 hours, the same key with the same arguments gets the stored status and body, with the header `Idempotent-Replayed: true`. The function does not run. The order of the keys in the JSON does not matter. After 24 hours the key is forgotten and runs again.
+- The token and the right to run the function are checked before a stored answer is returned, and the call counts against the limits.
+- **Transactional function:** the answer is stored together with the work. A call that fails stores nothing, so the key can be used again.
+- **Async function:** the key is marked before the function starts, and the answer is stored when it ends, also when it failed, since parts may be saved. While it runs, or when the server stopped in between, the same key gets `409` with `key_in_progress`. A call that was refused before the function started stores nothing.
+- A stored answer holds up to 256 KiB. A larger one reaches the first caller, and a repeat gets `409` with `answer_not_stored`.
+- Formalys keeps hashes of the key and of the arguments, never the values. The stored answer is kept in the database, and so also in a backup made during that time.
+
+Without the header, Formalys does not recognise a repeated call.
 
 ## Behind Cloudflare Access
 

@@ -129,7 +129,7 @@ impl Site {
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let headers = response.headers().clone();
-        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .unwrap()
             .to_vec();
@@ -516,4 +516,332 @@ async fn expired_tokens_do_not_count_toward_the_limit() {
     s.sql("UPDATE FW_FunctionToken SET expiresAt=NULL");
     let full = s.create(&["SALES_Add"], 1).await;
     assert_eq!(full.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+impl Site {
+    /// A call with an `Idempotency-Key` and the body as written.
+    async fn keyed(&self, secret: &str, name: &str, key: &str, body: &str) -> Reply {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/functions/{name}"))
+            .header("host", HOST)
+            .header("authorization", format!("Bearer {secret}"))
+            .header("content-type", "application/json")
+            .header("idempotency-key", key.as_bytes())
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let addr: std::net::SocketAddr = "10.9.0.1:4000".parse().unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .to_vec();
+        Reply {
+            status,
+            headers,
+            body,
+        }
+    }
+    fn customers(&self) -> i64 {
+        self.count("SELECT count(*) FROM SALES_Customer")
+    }
+    fn calls(&self) -> i64 {
+        self.count("SELECT count(*) FROM FW_FunctionCall")
+    }
+    /// A token of the owner for one more function.
+    async fn with_function(&self, name: &str, mode: &str, code: &str) -> (i64, String) {
+        let mut artifact = function(name, code);
+        artifact["executionMode"] = json!(mode);
+        publish(&self.app, &self.owner, artifact).await;
+        let owner = self.count("SELECT account_id FROM FW_InstanceOwner");
+        self.token(&[name], owner).await
+    }
+}
+
+fn replayed(reply: &Reply) -> bool {
+    reply
+        .headers
+        .get("idempotent-replayed")
+        .is_some_and(|value| value == "true")
+}
+
+const ACME: &str = r#"{"name":"Acme"}"#;
+
+#[tokio::test]
+async fn a_repeated_key_gets_the_stored_answer_and_does_not_run_again() {
+    let s = site("fn-key-replay").await;
+    let (_, secret) = s.token(&["SALES_Add", "SALES_Other"], s.runner).await;
+    let body = r#"{"name":"Acme","note":"private-argument"}"#;
+    let first = s.keyed(&secret, "SALES_Add", "private-key-1", body).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+    assert!(!replayed(&first));
+    // The same JSON with the keys in another order is the same.
+    let again = s
+        .keyed(
+            &secret,
+            "SALES_Add",
+            "private-key-1",
+            r#"{ "note": "private-argument", "name": "Acme" }"#,
+        )
+        .await;
+    assert_eq!((again.status, &again.body), (first.status, &first.body));
+    assert!(replayed(&again));
+    assert_eq!(s.customers(), 1);
+    // Neither the key nor the arguments are stored.
+    assert_eq!(
+        s.count(
+            "SELECT count(*) FROM FW_FunctionCall WHERE
+             instr(CAST(keyHash AS TEXT) || CAST(argsHash AS TEXT) || answer, 'private-') > 0"
+        ),
+        0
+    );
+    let other = s.keyed(&secret, "SALES_Add", "private-key-1", ACME).await;
+    assert_eq!(other.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(other.json()["code"], "key_reused");
+    // The key counts for one function of one token.
+    let function = s.keyed(&secret, "SALES_Other", "private-key-1", body).await;
+    assert_eq!(function.status, StatusCode::OK);
+    assert!(!replayed(&function));
+    let (_, second) = s.token(&["SALES_Add"], s.runner).await;
+    let token = s.keyed(&second, "SALES_Add", "private-key-1", body).await;
+    assert!(token.status == StatusCode::OK && !replayed(&token));
+    assert_eq!(s.customers(), 3);
+    // Without the header every call runs.
+    for _ in 0..2 {
+        assert_eq!(s.run(&secret, "SALES_Add").await.status, StatusCode::OK);
+    }
+    assert_eq!((s.customers(), s.calls()), (5, 3));
+    assert_eq!(s.count("PRAGMA user_version"), 11);
+}
+
+#[tokio::test]
+async fn a_key_is_up_to_200_visible_ascii_characters() {
+    let s = site("fn-key-form").await;
+    let (_, secret) = s.token(&["SALES_Add"], s.runner).await;
+    for key in ["", &"k".repeat(201), "two words", "tab\tinside", "clé"] {
+        let reply = s.keyed(&secret, "SALES_Add", key, ACME).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{key:?}");
+        assert_eq!(reply.json()["code"], "invalid_idempotency_key");
+    }
+    assert_eq!(s.customers(), 0);
+    for key in ["k", &"~".repeat(200)] {
+        let reply = s.keyed(&secret, "SALES_Add", key, ACME).await;
+        assert_eq!(reply.status, StatusCode::OK, "{key:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_replayed_only_while_the_call_is_still_allowed() {
+    let s = site("fn-key-rights").await;
+    let (id, secret) = s.token(&["SALES_Add"], s.runner).await;
+    assert_eq!(
+        s.keyed(&secret, "SALES_Add", "k", ACME).await.status,
+        StatusCode::OK
+    );
+    s.sql("CREATE TABLE kept AS SELECT * FROM FW_UserRole; DELETE FROM FW_UserRole");
+    let denied = s.keyed(&secret, "SALES_Add", "k", ACME).await;
+    assert_eq!(denied.status, StatusCode::NOT_FOUND);
+    s.sql("INSERT INTO FW_UserRole SELECT * FROM kept; DROP TABLE kept");
+    assert!(replayed(&s.keyed(&secret, "SALES_Add", "k", ACME).await));
+    for change in [
+        "expiresAt=unixepoch()-1",
+        "expiresAt=NULL, revokedAt=unixepoch()",
+    ] {
+        s.sql(&format!(
+            "UPDATE FW_FunctionToken SET {change} WHERE id={id}"
+        ));
+        let ended = s.keyed(&secret, "SALES_Add", "k", ACME).await;
+        assert_eq!(ended.status, StatusCode::UNAUTHORIZED, "{change}");
+    }
+    assert_eq!(s.customers(), 1);
+    s.sql(&format!(
+        "PRAGMA foreign_keys=ON; DELETE FROM FW_FunctionToken WHERE id={id}"
+    ));
+    assert_eq!(s.calls(), 0);
+}
+
+#[tokio::test]
+async fn a_replayed_call_counts_against_the_limit() {
+    let s = site("fn-key-limit").await;
+    let (_, secret) = s.token(&["SALES_Add"], s.runner).await;
+    for _ in 0..120 {
+        let reply = s.keyed(&secret, "SALES_Add", "k", ACME).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let over = s.keyed(&secret, "SALES_Add", "k", ACME).await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_key_is_forgotten_after_24_hours() {
+    let s = site("fn-key-age").await;
+    let (_, secret) = s.token(&["SALES_Add"], s.runner).await;
+    s.keyed(&secret, "SALES_Add", "k", ACME).await;
+    s.sql("UPDATE FW_FunctionCall SET createdAt=unixepoch()-86000");
+    assert!(replayed(&s.keyed(&secret, "SALES_Add", "k", ACME).await));
+    s.sql("UPDATE FW_FunctionCall SET createdAt=unixepoch()-86401");
+    let later = s
+        .keyed(&secret, "SALES_Add", "k", r#"{"name":"Other"}"#)
+        .await;
+    assert!(later.status == StatusCode::OK && !replayed(&later));
+    assert_eq!((s.customers(), s.calls()), (2, 1));
+    // Any later call takes old rows away.
+    s.sql("UPDATE FW_FunctionCall SET createdAt=unixepoch()-86401");
+    s.list(&secret).await;
+    assert_eq!(s.calls(), 0);
+}
+
+#[tokio::test]
+async fn a_failed_transactional_call_stores_nothing() {
+    let s = site("fn-key-failed").await;
+    let (_, secret) = s
+        .with_function(
+            "SALES_Check",
+            "transactional",
+            "ctx.newRecord('SALES_Customer', { name: 'first' }).insert();
+             ctx.newRecord('SALES_Customer', { name: args.name }).insert();
+             return { ok: true };",
+        )
+        .await;
+    let failed = s.keyed(&secret, "SALES_Check", "k", "{}").await;
+    assert_eq!(
+        failed.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        failed.json()
+    );
+    assert_eq!((s.customers(), s.calls()), (0, 0));
+    let fixed = s.keyed(&secret, "SALES_Check", "k", ACME).await;
+    assert_eq!(fixed.status, StatusCode::OK, "{}", fixed.json());
+    assert_eq!((s.customers(), s.calls()), (2, 1));
+    // The work does not stand without the stored answer.
+    s.sql("CREATE TRIGGER no_answer BEFORE INSERT ON FW_FunctionCall BEGIN SELECT RAISE(ABORT, 'full'); END");
+    let lost = s.keyed(&secret, "SALES_Check", "other", ACME).await;
+    assert_eq!(lost.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(s.customers(), 2);
+}
+
+#[tokio::test]
+async fn two_equal_calls_at_the_same_time_run_once() {
+    let s = site("fn-key-race").await;
+    let (_, secret) = s.token(&["SALES_Add"], s.runner).await;
+    let (one, two) = tokio::join!(
+        s.keyed(&secret, "SALES_Add", "k", ACME),
+        s.keyed(&secret, "SALES_Add", "k", ACME)
+    );
+    assert_eq!(s.customers(), 1);
+    let ran = [&one, &two]
+        .iter()
+        .filter(|reply| reply.status == StatusCode::OK && !replayed(reply))
+        .count();
+    assert_eq!(ran, 1, "{} {}", one.status, two.status);
+}
+
+#[tokio::test]
+async fn an_async_call_stores_its_failure_and_is_not_run_again() {
+    let s = site("fn-key-async-failed").await;
+    let (_, secret) = s
+        .with_function(
+            "SALES_Parts",
+            "async",
+            "ctx.newRecord('SALES_Customer', { name: 'part' }).insert();
+             ctx.newRecord('SALES_Customer', {}).insert();",
+        )
+        .await;
+    let first = s.keyed(&secret, "SALES_Parts", "k", "{}").await;
+    assert_eq!(
+        first.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        first.json()
+    );
+    let again = s.keyed(&secret, "SALES_Parts", "k", "{}").await;
+    assert_eq!((again.status, &again.body), (first.status, &first.body));
+    assert!(replayed(&again));
+    assert_eq!(s.customers(), 1);
+    // A marker without an answer: the server stopped during the call.
+    s.sql("UPDATE FW_FunctionCall SET status=NULL, answer=NULL");
+    let unknown = s.keyed(&secret, "SALES_Parts", "k", "{}").await;
+    assert_eq!(unknown.status, StatusCode::CONFLICT);
+    assert_eq!(unknown.json()["code"], "key_in_progress");
+    assert!(
+        unknown.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Check the outcome")
+    );
+    assert_eq!(s.customers(), 1);
+}
+
+#[tokio::test]
+async fn a_second_call_while_an_async_call_runs_is_told_so() {
+    let s = site("fn-key-async-running").await;
+    let (_, secret) = s
+        .with_function(
+            "SALES_Slow",
+            "async",
+            "ctx.newRecord('SALES_Customer', { name: 'slow' }).insert();
+             const end = Date.now() + 1500; while (Date.now() < end) {}
+             return { done: true };",
+        )
+        .await;
+    let second = async {
+        while s.calls() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        s.keyed(&secret, "SALES_Slow", "k", "{}").await
+    };
+    let (first, second) = tokio::join!(s.keyed(&secret, "SALES_Slow", "k", "{}"), second);
+    assert_eq!(second.status, StatusCode::CONFLICT, "{}", second.json());
+    assert_eq!(second.json()["code"], "key_in_progress");
+    assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+    let third = s.keyed(&secret, "SALES_Slow", "k", "{}").await;
+    assert_eq!(third.body, first.body);
+    assert!(replayed(&third));
+    assert_eq!(s.customers(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_too_large_to_keep_does_not_run_again() {
+    let s = site("fn-key-large").await;
+    for (name, mode) in [("SALES_Big", "transactional"), ("SALES_BigAsync", "async")] {
+        let (_, secret) = s
+            .with_function(
+                name,
+                mode,
+                "ctx.newRecord('SALES_Customer', { name: 'big' }).insert();
+                 return { text: 'x'.repeat(300000) };",
+            )
+            .await;
+        let before = s.customers();
+        let first = s.keyed(&secret, name, "k", "{}").await;
+        assert_eq!(first.status, StatusCode::OK, "{name}");
+        assert!(first.body.len() > 300000);
+        let again = s.keyed(&secret, name, "k", "{}").await;
+        assert_eq!(again.status, StatusCode::CONFLICT, "{name}");
+        assert_eq!(again.json()["code"], "answer_not_stored");
+        assert_eq!(s.customers(), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn the_answers_of_a_removed_function_are_removed_with_it() {
+    let s = site("fn-key-removed").await;
+    let (_, secret) = s.token(&["SALES_Add"], s.runner).await;
+    s.keyed(&secret, "SALES_Add", "k", ACME).await;
+    assert_eq!(s.calls(), 1);
+    let privilege = json!({"kind":"privilege","name":"SALES_Run","app":"sales","model":"Base",
+        "layer":"DEV","functions":["SALES_Other"]});
+    let path = "/api/designer/artifacts/privilege/SALES_Run";
+    let reply = s.owner_send("PUT", path, Some(privilege)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    let path = "/api/designer/artifacts/function/SALES_Add";
+    let reply = s.owner_send("DELETE", path, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert_eq!(s.calls(), 0);
 }
