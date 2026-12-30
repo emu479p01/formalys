@@ -1525,6 +1525,8 @@ export const EN_MESSAGES = {
   'ui.work.part2.attachmentKindFile': 'File',
   'ui.work.part2.attachmentKindNote': 'Note',
   'ui.work.part2.attachmentKindUrl': 'Link',
+  'ui.work.part2.attachmentAddedBy': 'Added by {name} · {at}',
+  'ui.work.part2.attachmentUnknownAuthor': 'Unknown',
   'ui.work.part2.attachmentAdded': 'Attachment added.',
   'ui.work.part2.attachmentDeleted': 'Attachment removed.',
   'ui.work.part2.importTitle': 'Import',

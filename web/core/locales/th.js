@@ -1525,6 +1525,8 @@ export const TH_MESSAGES = {
   'ui.work.part2.attachmentKindFile': 'ไฟล์',
   'ui.work.part2.attachmentKindNote': 'บันทึก',
   'ui.work.part2.attachmentKindUrl': 'ลิงก์',
+  'ui.work.part2.attachmentAddedBy': 'เพิ่มโดย {name} · {at}',
+  'ui.work.part2.attachmentUnknownAuthor': 'ไม่ทราบ',
   'ui.work.part2.attachmentAdded': 'เพิ่มไฟล์แนบเรียบร้อยแล้ว',
   'ui.work.part2.attachmentDeleted': 'ลบไฟล์แนบเรียบร้อยแล้ว',
   'ui.work.part2.importTitle': 'นำเข้าข้อมูล',
