@@ -174,14 +174,17 @@ fn template_length(rest: &str) -> Option<(usize, bool)> {
 
 /// Whether a `function` read after these tokens is an expression and not a
 /// declaration of its own.
-fn expression_follows(out: &[(Token<'_>, Open)], mut newline: bool) -> bool {
-    let mut end = out.len();
+fn expression_follows(last: &Last<'_>, mut newline: bool) -> bool {
+    let mut skip = 0;
     // `async` belongs to the function when both are on one line.
-    if !newline && end > 0 && out[end - 1].0.text == "async" {
-        end -= 1;
-        newline = out[end].0.newline;
+    if let Some((token, _)) = last[0]
+        && !newline
+        && token.text == "async"
+    {
+        skip = 1;
+        newline = token.newline;
     }
-    let Some(&(previous, within)) = out[..end].last() else {
+    let Some((previous, within)) = last[skip] else {
         return false;
     };
     match previous.kind {
@@ -189,7 +192,7 @@ fn expression_follows(out: &[(Token<'_>, Open)], mut newline: bool) -> bool {
         Kind::Word => {
             BEFORE_VALUE.contains(&previous.text)
                 && !(newline && matches!(previous.text, "return" | "yield"))
-                && !(end > 1 && matches!(out[end - 2].0.text, "." | "?."))
+                && !last[skip + 1].is_some_and(|(t, _)| matches!(t.text, "." | "?."))
         }
         Kind::Punct => match previous.text {
             ";" | "{" | "}" | ")" | "]" | "++" | "--" => false,
@@ -200,39 +203,65 @@ fn expression_follows(out: &[(Token<'_>, Open)], mut newline: bool) -> bool {
     }
 }
 
-/// The tokens of the code, without comments and the literal text of templates.
-/// Each comes with the bracket it sits in.
-fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
-    let mut out: Vec<(Token<'_>, Open)> = Vec::new();
-    let mut stack = vec![frame(Open::Block)];
-    let mut newline = false;
-    let mut at = 0;
-    while at < code.len() {
-        let rest = &code[at..];
+/// The last three tokens, the latest first.
+type Last<'a> = [Option<(Token<'a>, Open)>; 3];
+
+/// Reads the tokens of the code one at a time, without comments and the literal
+/// text of templates. Each comes with the bracket it sits in. It keeps the open
+/// brackets and the last three tokens, however long the code is.
+struct Tokens<'a> {
+    code: &'a str,
+    at: usize,
+    stack: Vec<Frame>,
+    last: Last<'a>,
+}
+
+fn tokens(code: &str) -> Tokens<'_> {
+    Tokens {
+        code,
+        at: 0,
+        stack: vec![frame(Open::Block)],
+        last: [None; 3],
+    }
+}
+
+impl<'a> Iterator for Tokens<'a> {
+    type Item = (Token<'a>, Open);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let Tokens {
+            code,
+            ref mut at,
+            ref mut stack,
+            ref mut last,
+        } = *self;
+        let mut newline = false;
+        while *at < code.len() {
+            let rest = &code[*at..];
+            let c = rest.chars().next().expect("not at the end");
+            if space(c) {
+                newline |= matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+                *at += c.len_utf8();
+            } else if rest.starts_with("//") {
+                *at += rest.find(['\n', '\r']).unwrap_or(rest.len());
+            } else if let Some(comment) = rest.strip_prefix("/*") {
+                let length = comment.find("*/").map_or(rest.len(), |end| end + 4);
+                newline |= rest[..length].contains(['\n', '\r']);
+                *at += length;
+            } else {
+                break;
+            }
+        }
+        if *at >= code.len() {
+            return None;
+        }
+        let rest = &code[*at..];
         let c = rest.chars().next().expect("not at the end");
-        if space(c) {
-            newline |= matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
-            at += c.len_utf8();
-            continue;
-        }
-        if rest.starts_with("//") {
-            at += rest.find(['\n', '\r']).unwrap_or(rest.len());
-            continue;
-        }
-        if let Some(comment) = rest.strip_prefix("/*") {
-            let length = comment.find("*/").map_or(rest.len(), |end| end + 4);
-            newline |= rest[..length].contains(['\n', '\r']);
-            at += length;
-            continue;
-        }
-        let previous = out.last().map(|(t, _)| *t);
+        let previous = last[0].map(|(t, _)| t);
         let before = previous.map_or("", |t| t.text);
         // `of` and the other keywords are property names after a dot.
         let keyword = previous.is_some_and(|t| t.kind == Kind::Word)
-            && out
-                .len()
-                .checked_sub(2)
-                .is_none_or(|i| !matches!(out[i].0.text, "." | "?."));
+            && !last[1].is_some_and(|(t, _)| matches!(t.text, "." | "?."));
         let inside = stack.last().expect("the outer block").open;
         let mut kind = Kind::Punct;
         let mut operand = false;
@@ -316,9 +345,7 @@ fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
                 "++" | "--" => operand = previous.is_some_and(|t| t.operand),
                 "(" => stack.push(frame(Open::Paren {
                     condition: (keyword && matches!(before, "if" | "while" | "for" | "with"))
-                        || (before == "await"
-                            && out.len() > 1
-                            && out[out.len() - 2].0.text == "for"),
+                        || (before == "await" && last[1].is_some_and(|(t, _)| t.text == "for")),
                 })),
                 "[" => stack.push(frame(Open::Bracket)),
                 "{" => {
@@ -335,7 +362,7 @@ fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
                         Some(t) if t.kind == Kind::Value => false,
                         Some(_) if matches!(before, ")" | "]" | "{" | "}" | ";" | "=>") => false,
                         // A label or `case` opens a block; a value otherwise.
-                        Some(_) if before == ":" => out.last().is_some_and(|(t, within)| {
+                        Some(_) if before == ":" => last[0].is_some_and(|(t, within)| {
                             t.ternary || !matches!(within, Open::Block | Open::Function)
                         }),
                         Some(_) => true,
@@ -370,7 +397,7 @@ fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
         let token = Token {
             kind,
             text: &rest[..length],
-            start: at,
+            start: *at,
             newline,
             operand,
             ternary,
@@ -379,50 +406,50 @@ fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
         if kind == Kind::Word && token.text == "class" && !property {
             stack.last_mut().expect("the outer block").class = true;
         } else if kind == Kind::Word && token.text == "function" && !property {
-            stack.last_mut().expect("the outer block").function = expression_follows(&out, newline);
+            stack.last_mut().expect("the outer block").function = expression_follows(last, newline);
         } else if token.text == ":" {
             // `{ class: 1 }` opens no class.
             let top = stack.last_mut().expect("the outer block");
             top.class = false;
             top.function = false;
         }
-        newline = false;
         // The bracket a token sits in: the outer one for an opening or closing one.
         let within = match token.text {
             "(" | "[" | "{" => inside,
             ")" | "]" | "}" => stack.last().expect("the outer block").open,
             _ => inside,
         };
-        out.push((token, within));
-        at += length;
+        last.rotate_right(1);
+        last[0] = Some((token, within));
+        *at += length;
+        Some((token, within))
     }
-    out
 }
 
-/// Whether the word at `i` names a member of an object literal or class.
-fn member_name(source: &[(Token<'_>, Open)], i: usize) -> bool {
-    let (token, within) = source[i];
-    let next = source.get(i + 1).map_or("", |(t, _)| t.text);
+/// The words that may stand before the name of a method.
+fn modifier(text: &str) -> bool {
+    matches!(text, "get" | "set" | "static" | "async" | "*")
+}
+
+/// Where a member that could end at a token begins: the token before it and its
+/// `get`, `set`, `static`, `async` and `*`, and whether a line starts it.
+#[derive(Clone, Copy)]
+struct Start<'a> {
+    after: Option<Token<'a>>,
+    newline: bool,
+}
+
+/// Whether this word names a member of an object literal or class.
+fn member_name(token: Token<'_>, within: Open, start: Start<'_>, next: &str) -> bool {
     if !matches!(within, Open::Object | Open::Class) {
         return false;
     }
-    // Back over `get`, `set`, `static`, `async` and `*`.
-    let mut first = i;
-    while first > 0
-        && matches!(
-            source[first - 1].0.text,
-            "get" | "set" | "static" | "async" | "*"
-        )
-    {
-        first -= 1;
-    }
-    let starts = match first.checked_sub(1).map(|p| source[p].0) {
+    let starts = match start.after {
         None => false,
         Some(p) if within == Open::Object => matches!(p.text, "{" | ","),
         // A class member ends with `;`, a `}` or its line.
         Some(p) => {
-            matches!(p.text, "{" | "}" | ";")
-                || ((source[first].0.newline || token.newline) && p.operand)
+            matches!(p.text, "{" | "}" | ";") || ((start.newline || token.newline) && p.operand)
         }
     };
     // In an object literal `{ name }` reads the word; only a method does not.
@@ -431,35 +458,43 @@ fn member_name(source: &[(Token<'_>, Open)], i: usize) -> bool {
 
 /// The first refused word of the code, as `line N: word`.
 pub(crate) fn check(code: &str) -> Option<String> {
-    let source = tokens(code);
-    let text = |i: usize| source.get(i).map_or("", |(t, _)| t.text);
-    for (i, (token, _)) in source.iter().enumerate() {
-        if token.kind != Kind::Word || !REFUSED.contains(&token.text) {
-            continue;
-        }
-        let before = i.checked_sub(1).map_or("", text);
-        let next = text(i + 1);
-        // `row.URL`, `row?.URL` and `{ URL: 1 }` only name a property.
-        if matches!(before, "." | "?.")
-            || (next == ":" && matches!(before, "{" | ","))
-            || member_name(&source, i)
+    let mut source = tokens(code);
+    // The token at hand and the two after it.
+    let mut ahead = [source.next(), source.next(), source.next()];
+    let mut previous: Option<Token<'_>> = None;
+    // Set while the tokens before this one are modifiers.
+    let mut modified: Option<Start<'_>> = None;
+    while let Some((token, within)) = ahead[0] {
+        let before = previous.map_or("", |t| t.text);
+        let text = |i: usize| ahead[i].map_or("", |(t, _)| t.text);
+        let next = text(1);
+        let start = modified.unwrap_or(Start {
+            after: previous,
+            newline: token.newline,
+        });
+        if token.kind == Kind::Word
+            && REFUSED.contains(&token.text)
+            // `row.URL`, `row?.URL` and `{ URL: 1 }` only name a property.
+            && !matches!(before, "." | "?.")
+            && !(next == ":" && matches!(before, "{" | ","))
+            && !member_name(token, within, start, next)
         {
-            continue;
-        }
-        let mut name = token.text.to_owned();
-        if name == "kernel" {
-            let member = text(i + 2);
-            if next == "." {
-                if matches!(member, "actions" | "events" | "hooks") {
-                    continue;
-                }
-                name = format!("kernel.{member}");
+            let mut name = Some(token.text.to_owned());
+            if token.text == "kernel" && next == "." {
+                let member = text(2);
+                name = (!matches!(member, "actions" | "events" | "hooks"))
+                    .then(|| format!("kernel.{member}"));
+            }
+            if let Some(name) = name {
+                let before = &code[..token.start];
+                let line = 1 + before.matches('\n').count() + before.matches('\r').count()
+                    - before.matches("\r\n").count();
+                return Some(format!("line {line}: {name}"));
             }
         }
-        let before = &code[..token.start];
-        let line = 1 + before.matches('\n').count() + before.matches('\r').count()
-            - before.matches("\r\n").count();
-        return Some(format!("line {line}: {name}"));
+        modified = modifier(token.text).then_some(start);
+        previous = Some(token);
+        ahead = [ahead[1], ahead[2], source.next()];
     }
     None
 }

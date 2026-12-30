@@ -995,3 +995,24 @@ fn a_line_after_break_or_continue_may_start_with_a_regular_expression() {
         "{errors:?}"
     );
 }
+
+/// The check reads the code as it goes: many tiny tokens need no memory of
+/// their own. The limits are the server's for this much code.
+#[test]
+fn code_of_very_many_tiny_tokens_is_checked_within_the_memory_of_its_size() {
+    let code = format!("{}\nprocess.exit();", ";".repeat(10 << 20));
+    let program = Program {
+        authorize_create: true,
+        functions: vec![function("f", Mode::Transactional, &code)],
+        ..Program::default()
+    };
+    let limits = Limits {
+        memory_bytes: (64 << 20) + 8 * code.len(),
+        load_cpu_ms: 60_000,
+        load_wall_ms: 90_000,
+        ..Limits::default()
+    };
+    let (_, errors) = Worker::spawn(&command(), &program, limits).expect("worker");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].error.contains("line 2: process"), "{errors:?}");
+}
