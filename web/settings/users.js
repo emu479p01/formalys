@@ -125,6 +125,175 @@ export function unknownAppGrants(existingAppAccess = [], catalogApps = []) {
   return unknown;
 }
 
+/** From this many applications the table of rights has a search field. */
+const APP_SEARCH_FROM = 8;
+
+/**
+ * The roles of a person: a chip for each chosen one and a searchable list to choose from.
+ * `roles` are those that can be chosen, `stale` the assigned ones that no longer exist. Only
+ * `selected` is changed, and only for the role that is picked or removed.
+ */
+function buildRolePicker({ roles, stale, selected, onChange }) {
+  const listId = 'user-role-listbox';
+  let open = false;
+  let active = -1;
+  let shown = [];
+
+  const chips = el('ul', { className: 'role-chips', 'aria-label': t('ui.settings.users.selectedRoles') });
+  const input = el('input', {
+    id: 'user-role-search',
+    type: 'text',
+    className: 'input',
+    role: 'combobox',
+    'aria-autocomplete': 'list',
+    'aria-expanded': 'false',
+    'aria-controls': listId,
+    autocomplete: 'off',
+    placeholder: t('ui.settings.users.searchRoles'),
+    'data-testid': 'user-role-search',
+  });
+  const list = el('ul', {
+    id: listId,
+    className: 'role-options',
+    role: 'listbox',
+    'aria-multiselectable': 'true',
+    'aria-label': t('ui.settings.users.colRoles'),
+    'data-testid': 'user-role-listbox',
+    hidden: true,
+    // The field keeps the focus while the list is used with the pointer.
+    onMouseDown: (event) => event.preventDefault(),
+  });
+  const empty = el('p', { className: 'field-hint', role: 'status', hidden: true });
+
+  const roleText = (role) => [
+    el('span', { className: role.stale ? 'role-label mono' : 'role-label', text: role.label }),
+    !role.stale && role.label !== role.name ? el('span', { className: 'role-tech mono', text: role.name }) : null,
+  ];
+
+  const drawChips = () => {
+    clearNode(chips);
+    const chosen = [...roles, ...stale].filter((role) => selected.has(role.name));
+    chosen.forEach((role, index) => {
+      chips.appendChild(el('li', {
+        className: 'role-chip',
+        'data-testid': role.stale ? `user-stale-role-row-${role.name}` : `user-role-chip-${role.name}`,
+      }, [
+        el('span', { className: 'role-pill' }, [
+          ...roleText(role),
+          role.stale
+            ? el('span', { className: 'badge badge-warning', text: t('ui.settings.users.roleNoLongerExists') })
+            : null,
+        ]),
+        el('button', {
+          type: 'button',
+          className: 'role-chip-remove',
+          'aria-label': t('ui.settings.users.removeRole', { role: role.label }),
+          'data-testid': `user-role-remove-${role.name}`,
+          text: '×',
+          onClick: () => {
+            selected.delete(role.name);
+            drawChips();
+            drawList();
+            onChange();
+            // The keyboard stays among the chips, or goes to the field after the last one.
+            const rest = chips.querySelectorAll('button[type]');
+            (rest[Math.min(index, rest.length - 1)] || input).focus();
+          },
+        }),
+      ]));
+    });
+    if (chosen.length === 0) {
+      chips.appendChild(el('li', { className: 'field-hint', text: t('ui.settings.users.noRolesSelected') }));
+    }
+  };
+
+  const mark = () => {
+    shown.forEach(({ node }, i) => { node.className = i === active ? 'role-option is-active' : 'role-option'; });
+    const current = open ? shown[active] : null;
+    if (current) {
+      input.setAttribute('aria-activedescendant', current.node.id);
+      current.node.scrollIntoView?.({ block: 'nearest' });
+    } else {
+      input.removeAttribute('aria-activedescendant');
+    }
+  };
+
+  const toggle = (name) => {
+    if (selected.has(name)) selected.delete(name);
+    else selected.add(name);
+    for (const option of shown) option.node.setAttribute('aria-selected', String(selected.has(option.name)));
+    drawChips();
+    onChange();
+  };
+
+  function drawList() {
+    clearNode(list);
+    const query = input.value.trim().toLowerCase();
+    shown = (open ? roles : [])
+      .filter((role) => !query || role.label.toLowerCase().includes(query) || role.name.toLowerCase().includes(query))
+      .map((role, i) => ({
+        name: role.name,
+        node: el('li', {
+          id: `user-role-option-${i}`,
+          className: 'role-option',
+          role: 'option',
+          'aria-selected': String(selected.has(role.name)),
+          'data-testid': `user-role-option-${role.name}`,
+          onClick: () => toggle(role.name),
+        }, [el('span', { className: 'role-check', 'aria-hidden': 'true' }), el('span', { className: 'role-pill' }, roleText(role))]),
+      }));
+    for (const { node } of shown) list.appendChild(node);
+    list.hidden = shown.length === 0;
+    empty.textContent = open && shown.length === 0 ? t('ui.settings.users.noMatchingRoles') : '';
+    empty.hidden = !empty.textContent;
+    input.setAttribute('aria-expanded', String(shown.length > 0));
+    active = Math.min(active, shown.length - 1);
+    mark();
+  }
+
+  // The list closes after a click elsewhere has landed. Closing when the field loses the
+  // focus would move what is under the pointer before the click arrives.
+  const outside = (event) => {
+    if (!picker.contains(event.target)) show(false);
+  };
+
+  const show = (next, start = -1) => {
+    if (next !== open) document[next ? 'addEventListener' : 'removeEventListener']('click', outside, true);
+    open = next;
+    active = start;
+    drawList();
+  };
+
+  input.addEventListener('click', () => { if (!open) show(true); });
+  input.addEventListener('input', () => show(true, 0));
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const down = event.key === 'ArrowDown';
+      if (!open) show(true, down ? 0 : roles.length - 1);
+      else if (shown.length) {
+        active = active < 0 && !down ? shown.length - 1 : (active + (down ? 1 : shown.length - 1)) % shown.length;
+        mark();
+      }
+    } else if (event.key === 'Tab') {
+      show(false);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (open && shown[active]) toggle(shown[active].name);
+    } else if (event.key === 'Escape' && (open || input.value)) {
+      // The first Escape closes the list; the next one closes the dialog.
+      event.preventDefault();
+      event.stopPropagation();
+      input.value = '';
+      show(false);
+    }
+  });
+
+  drawChips();
+  const picker = el('div', { className: 'role-picker', 'data-testid': 'user-roles-picker' }, [chips, input, list, empty]);
+  return picker;
+}
+
 export function buildUserSavePayload({
   email,
   displayName,
@@ -383,7 +552,7 @@ export function mountUsersSection(container, { state, notify }) {
     const generalRoles = filterGeneralRoles(catalog.roles, catalog.apps);
     const hasRoleRows = generalRoles.length > 0 || staleRoles.length > 0;
     const rolesBlock = el('div', { className: 'field' }, [
-      el('label', { text: t('ui.settings.users.colRoles') }),
+      el('label', { for: 'user-role-search', text: t('ui.settings.users.colRoles') }),
       catalogError
         ? renderBanner({
             type: 'warning',
@@ -392,47 +561,15 @@ export function mountUsersSection(container, { state, notify }) {
             }),
           })
         : hasRoleRows
-          ? el('div', { className: 'tag-list' }, [
-              ...generalRoles.map((role) => {
-                const cb = el('input', {
-                  type: 'checkbox',
-                  checked: selectedRoles.has(role.name),
-                  onChange: () => {
-                    if (cb.checked) selectedRoles.add(role.name);
-                    else selectedRoles.delete(role.name);
-                    updateOpenNoRoleWarnings();
-                  },
-                });
-                return el('label', { className: 'checkbox-row' }, [
-                  cb,
-                  el('span', { className: 'role-pill' }, [
-                    el('span', { className: 'role-label', text: role.label || resolveRoleDisplay(role.name, catalog.roles).label }),
-                    role.label && role.label !== role.name
-                      ? el('span', { className: 'role-tech mono', text: role.name })
-                      : null,
-                  ]),
-                ]);
-              }),
-              ...staleRoles.map((roleName) => {
-                const cb = el('input', {
-                  type: 'checkbox',
-                  checked: selectedRoles.has(roleName),
-                  'data-testid': `user-stale-role-${roleName}`,
-                  onChange: () => {
-                    if (cb.checked) selectedRoles.add(roleName);
-                    else selectedRoles.delete(roleName);
-                    updateOpenNoRoleWarnings();
-                  },
-                });
-                return el('label', { className: 'checkbox-row', 'data-testid': `user-stale-role-row-${roleName}` }, [
-                  cb,
-                  el('span', { className: 'role-pill' }, [
-                    el('span', { className: 'role-label mono', text: roleName }),
-                    el('span', { className: 'badge badge-warning', text: t('ui.settings.users.roleNoLongerExists') }),
-                  ]),
-                ]);
-              }),
-            ])
+          ? buildRolePicker({
+              roles: generalRoles.map((role) => ({
+                name: role.name,
+                label: role.label || resolveRoleDisplay(role.name, catalog.roles).label,
+              })),
+              stale: staleRoles.map((name) => ({ name, label: name, stale: true })),
+              selected: selectedRoles,
+              onChange: updateOpenNoRoleWarnings,
+            })
           : el('p', { className: 'field-hint', text: t('ui.settings.roles.noRoles') }),
     ]);
 
@@ -519,6 +656,40 @@ export function mountUsersSection(container, { state, notify }) {
 
     updateOpenNoRoleWarnings();
 
+    // Only hides rows: what is ticked in them stays and is saved.
+    let grantSearch = null;
+    if (grantsBlock && grants.length >= APP_SEARCH_FROM) {
+      const rows = grantsBlock.querySelectorAll('tr[data-testid]');
+      const none = el('p', { className: 'field-hint', role: 'status', hidden: true, text: t('ui.header.noMatchingApps') });
+      const input = el('input', {
+        type: 'search',
+        className: 'input',
+        placeholder: t('ui.settings.users.findApp'),
+        'aria-label': t('ui.settings.users.findApp'),
+        'data-testid': 'user-grants-search',
+      });
+      const filter = () => {
+        const query = input.value.trim().toLowerCase();
+        let found = 0;
+        // Rows are drawn in the order of `grants`.
+        grants.forEach((g, i) => {
+          rows[i].hidden = Boolean(query)
+            && !g.label.toLowerCase().includes(query) && !g.appName.toLowerCase().includes(query);
+          if (!rows[i].hidden) found += 1;
+        });
+        none.hidden = found > 0;
+      };
+      input.addEventListener('input', filter);
+      input.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !input.value) return;
+        event.preventDefault();
+        event.stopPropagation();
+        input.value = '';
+        filter();
+      });
+      grantSearch = el('div', { className: 'field' }, [input, none]);
+    }
+
     const body = el('div', { className: 'form-stack' }, [
       errBox,
       el('div', { className: 'form-grid' }, [
@@ -540,6 +711,7 @@ export function mountUsersSection(container, { state, notify }) {
       el('label', { className: 'checkbox-row' }, [enabledCheck, t('ui.common.enabled')]),
       rolesBlock,
       openNoRoleHost,
+      grantSearch,
       grantsBlock,
       grantsBlock
         ? el('p', { className: 'field-hint', 'data-testid': 'user-change-app-hint', text: t('ui.settings.users.canChangeAppHint') })
