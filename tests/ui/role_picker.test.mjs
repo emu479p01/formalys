@@ -102,6 +102,15 @@ test('the keyboard adds and removes roles, and Escape closes only the list', asy
   assert.deepEqual((await view.save()).roles, ['SALES_Clerk']);
 });
 
+test('Escape on a chip closes the open list first', async () => {
+  const view = await editor({ roles: ['SALES_Boss'] });
+  view.input.click();
+  const first = view.get('user-roles-picker').dispatch('keydown', { key: 'Escape' });
+  assert.ok(first.stopped && first.defaultPrevented);
+  assert.equal(view.input.getAttribute('aria-expanded'), 'false');
+  assert.equal(view.get('user-roles-picker').dispatch('keydown', { key: 'Escape' }).stopped, false);
+});
+
 test('a role that no longer exists stays as a chip with the warning until removed', async () => {
   const view = await editor({ roles: ['OLD_Role', 'SALES_Clerk'] });
   const stale = view.get('user-stale-role-row-OLD_Role');

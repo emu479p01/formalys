@@ -291,6 +291,13 @@ function buildRolePicker({ roles, stale, selected, onChange }) {
 
   drawChips();
   const picker = el('div', { className: 'role-picker', 'data-testid': 'user-roles-picker' }, [chips, input, list, empty]);
+  // From a chip, too, the first Escape closes the list and not the dialog.
+  picker.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    show(false);
+  });
   return picker;
 }
 
