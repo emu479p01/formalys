@@ -2,6 +2,8 @@
 //! and who may do it.
 #[path = "common/auth.rs"]
 mod auth;
+#[path = "common/held.rs"]
+mod held;
 
 use auth::*;
 use axum::body::Body;
@@ -9,6 +11,7 @@ use axum::http::{Request, StatusCode, header};
 use formalys::access::Environment;
 use formalys::http::{app, state::*};
 use formalys::system::backup;
+use held::Held;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1591,4 +1594,208 @@ async fn files_that_a_rollback_needs_stay_when_the_app_goes() {
     let documents = w.dir.path().join("archive/documents/SHOP_Entity");
     assert!(documents.join("1.json").exists() && needed_job.exists());
     assert!(!documents.join("2.json").exists() && !free_job.exists());
+}
+
+/// `shop` to remove, `sales` with code that stays and is checked, and a second
+/// Master Admin who removes.
+async fn held_removal(label: &str) -> (World, String, String) {
+    let w = world(label).await;
+    w.app_with_record("shop", "SHOP_Item").await;
+    w.app_with_record("sales", "SALES_Item").await;
+    w.put(artifact(
+        "script",
+        "SALES_Rules",
+        "sales",
+        json!({"code": "kernel.events.on('SALES_Item', 'onInserting', (e) => {});"}),
+    ))
+    .await;
+    w.join("second").await;
+    let second = w.promote(2, "second").await;
+    let set = w.backup().await;
+    (w, second, set)
+}
+
+/// Starts the removal of `shop` and returns once its script check is held.
+async fn start_removal(
+    w: &World,
+    cookie: &str,
+    set: &str,
+) -> (Held, tokio::task::JoinHandle<Reply>) {
+    let held = Held::next_check(w.dir.path());
+    let (app, cookie) = (w.app.clone(), cookie.to_string());
+    let body = json!({"confirmation": "shop", "backup": set});
+    let removal = tokio::spawn(async move {
+        send(
+            &app,
+            "DELETE",
+            "/api/system/apps/shop",
+            Some(body),
+            Some(&cookie),
+            None,
+        )
+        .await
+    });
+    held.wait().await;
+    (held, removal)
+}
+
+async fn kept(w: &World, held: Held, removal: tokio::task::JoinHandle<Reply>) -> (u16, Value) {
+    held.release.send(()).unwrap();
+    let reply = removal.await.unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM SHOP_Item"), 1);
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_Artifact WHERE kind='app' AND name='shop'"),
+        1
+    );
+    (reply.status.as_u16(), reply.json())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_is_saved_while_a_removal_is_checked() {
+    let (w, second, set) = held_removal("removal-held-save").await;
+    let (held, removal) = start_removal(&w, &second, &set).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        w.ok("POST", "/api/data/SALES_Item", json!({"code": "B"})),
+    )
+    .await
+    .expect("a save waited for the removal");
+    held.release.send(()).unwrap();
+    let reply = removal.await.unwrap();
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert_eq!(w.count("SELECT count(*) FROM SALES_Item"), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_change_during_the_check_of_a_removal_removes_nothing() {
+    let (w, second, set) = held_removal("removal-held-stale").await;
+    let (held, removal) = start_removal(&w, &second, &set).await;
+    w.table("SALES_Other", "sales").await;
+    let (status, body) = kept(&w, held, removal).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (409, Some("stale_revision"))
+    );
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_Artifact WHERE name='SALES_Other'"),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rights_lost_during_the_check_of_a_removal_remove_nothing() {
+    for (label, sql, status) in [
+        (
+            "removal-held-right",
+            "DELETE FROM FW_InstanceAdmin WHERE account_id=2",
+            403,
+        ),
+        (
+            "removal-held-session",
+            "DELETE FROM FW_Session WHERE account_id=2",
+            401,
+        ),
+    ] {
+        let (w, second, set) = held_removal(label).await;
+        let (held, removal) = start_removal(&w, &second, &set).await;
+        w.sql(sql);
+        let (answer, body) = kept(&w, held, removal).await;
+        assert_eq!(answer, status, "{label}: {body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocker_that_appears_during_the_check_stops_the_removal() {
+    let (w, second, set) = held_removal("removal-held-blocker").await;
+    let (held, removal) = start_removal(&w, &second, &set).await;
+    w.sql(&format!(
+        "INSERT INTO FW_DataJob(jobId, type, entityName, status, requestedBy)
+             VALUES('{:032}','table-import','SHOP_Item','running','owner@example.test')",
+        1
+    ));
+    let (status, body) = kept(&w, held, removal).await;
+    assert_eq!((status, body["code"].as_str()), (409, Some("blocked")));
+}
+
+/// Nothing is gone and the backup gate is free again.
+fn nothing_removed(w: &World, reply: &Reply, status: u16, code: &str) {
+    let body = reply.json();
+    assert_eq!(
+        (reply.status.as_u16(), body["code"].as_str()),
+        (status, Some(code)),
+        "{body}"
+    );
+    assert_eq!(w.count("SELECT count(*) FROM SHOP_Item"), 1);
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_Artifact WHERE kind='app' AND name='shop'"),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_whose_remaining_code_is_refused_says_so_and_removes_nothing() {
+    let (w, second, set) = held_removal("removal-refused-code").await;
+    // Code that would not be published today, in an app that stays.
+    w.sql("UPDATE FW_Artifact SET json=json_set(json, '$.code', 'const = ;') WHERE name='SALES_Rules'");
+    let reply = w.remove("shop", &set, &second).await;
+    nothing_removed(&w, &reply, 422, "script_refused");
+    w.backup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_that_cannot_be_checked_says_so_and_removes_nothing() {
+    let (w, second, set) = held_removal("removal-no-worker").await;
+    formalys::js::test_seam::no_worker(w.dir.path());
+    let reply = w.remove("shop", &set, &second).await;
+    nothing_removed(&w, &reply, 503, "script_check_unavailable");
+    w.backup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_replaced_while_its_backup_is_checked_is_not_removed() {
+    let (w, second, set) = held_removal("removal-replaced").await;
+    formalys::auth::recheck::seam::set(w.dir.path(), |point, db| {
+        if point == "app_remove_prepare" {
+            db.execute_batch(
+                "UPDATE FW_Artifact SET json=json_set(json, '$.label', 'another')
+                     WHERE kind='app' AND name='shop';
+                 UPDATE FW_Revision SET revision=revision+1;",
+            )
+            .unwrap();
+        }
+    });
+    let reply = w.remove("shop", &set, &second).await;
+    nothing_removed(&w, &reply, 409, "stale_revision");
+}
+
+/// Starts a removal whose check will refuse, and returns while it is held.
+async fn refusing_removal(label: &str) -> (World, Held, tokio::task::JoinHandle<Reply>) {
+    let (w, second, set) = held_removal(label).await;
+    w.sql("UPDATE FW_Artifact SET json=json_set(json, '$.code', 'const = ;') WHERE name='SALES_Rules'");
+    let (held, removal) = start_removal(&w, &second, &set).await;
+    (w, held, removal)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_lost_during_a_check_that_refuses_hides_the_script_details() {
+    let (w, held, removal) = refusing_removal("removal-refused-right").await;
+    w.sql("DELETE FROM FW_InstanceAdmin WHERE account_id=2");
+    held.release.send(()).unwrap();
+    let reply = removal.await.unwrap();
+    nothing_removed(&w, &reply, 403, "forbidden");
+    assert!(
+        !reply.json().to_string().contains("SALES"),
+        "{}",
+        reply.json()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_change_during_a_check_that_refuses_is_stale() {
+    let (w, held, removal) = refusing_removal("removal-refused-stale").await;
+    // Nothing can be published while the code is broken: move the revision as a publication does.
+    w.sql("UPDATE FW_Revision SET revision = revision + 1");
+    held.release.send(()).unwrap();
+    let reply = removal.await.unwrap();
+    nothing_removed(&w, &reply, 409, "stale_revision");
 }
