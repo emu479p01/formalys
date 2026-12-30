@@ -67,6 +67,8 @@ struct Token<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
     Block,
+    /// The body of a function expression: a value once it closes.
+    Function,
     Object,
     Class,
     Paren {
@@ -84,6 +86,8 @@ struct Frame {
     ternaries: u32,
     /// `class` was read here and its body has not opened yet.
     class: bool,
+    /// The same for the `function` of an expression.
+    function: bool,
 }
 
 fn frame(open: Open) -> Frame {
@@ -91,6 +95,7 @@ fn frame(open: Open) -> Frame {
         open,
         ternaries: 0,
         class: false,
+        function: false,
     }
 }
 
@@ -167,6 +172,34 @@ fn template_length(rest: &str) -> Option<(usize, bool)> {
     None
 }
 
+/// Whether a `function` read after these tokens is an expression and not a
+/// declaration of its own.
+fn expression_follows(out: &[(Token<'_>, Open)], mut newline: bool) -> bool {
+    let mut end = out.len();
+    // `async` belongs to the function when both are on one line.
+    if !newline && end > 0 && out[end - 1].0.text == "async" {
+        end -= 1;
+        newline = out[end].0.newline;
+    }
+    let Some(&(previous, within)) = out[..end].last() else {
+        return false;
+    };
+    match previous.kind {
+        Kind::Value => false,
+        Kind::Word => {
+            BEFORE_VALUE.contains(&previous.text)
+                && !(newline && matches!(previous.text, "return" | "yield"))
+                && !(end > 1 && matches!(out[end - 2].0.text, "." | "?."))
+        }
+        Kind::Punct => match previous.text {
+            ";" | "{" | "}" | ")" | "]" | "++" | "--" => false,
+            // A label or `case` starts a statement; a value otherwise.
+            ":" => previous.ternary || !matches!(within, Open::Block | Open::Function),
+            _ => true,
+        },
+    }
+}
+
 /// The tokens of the code, without comments and the literal text of templates.
 /// Each comes with the bracket it sits in.
 fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
@@ -221,8 +254,14 @@ fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
                 }
             }
             let word = &rest[..length];
+            // A new line after `break`, `continue` or their label starts a
+            // statement, which may be a regular expression.
+            let jump = |text: &str| matches!(text, "break" | "continue");
+            let label = keyword && jump(before) && !newline;
             operand = !(BEFORE_VALUE.contains(&word)
                 || matches!(word, "else" | "do")
+                || jump(word)
+                || label
                 || (word == "of" && previous.is_some_and(|t| t.kind == Kind::Word || t.operand)))
                 || matches!(before, "." | "?.");
         } else if c == '#' {
@@ -286,6 +325,8 @@ fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
                     let top = stack.last_mut().expect("the outer block");
                     let open = if std::mem::take(&mut top.class) {
                         Open::Class
+                    } else if before == ")" && std::mem::take(&mut top.function) {
+                        Open::Function
                     } else if match previous {
                         None => false,
                         Some(t) if t.kind == Kind::Word => {
@@ -294,9 +335,9 @@ fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
                         Some(t) if t.kind == Kind::Value => false,
                         Some(_) if matches!(before, ")" | "]" | "{" | "}" | ";" | "=>") => false,
                         // A label or `case` opens a block; a value otherwise.
-                        Some(_) if before == ":" => out
-                            .last()
-                            .is_some_and(|(t, within)| t.ternary || *within != Open::Block),
+                        Some(_) if before == ":" => out.last().is_some_and(|(t, within)| {
+                            t.ternary || !matches!(within, Open::Block | Open::Function)
+                        }),
                         Some(_) => true,
                     } {
                         Open::Object
@@ -310,6 +351,7 @@ fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
                     operand = match closed {
                         Some(Open::Paren { condition }) => !condition,
                         Some(Open::Block | Open::Class) => false,
+                        Some(Open::Function) => true,
                         _ => true,
                     };
                 }
@@ -333,11 +375,16 @@ fn tokens(code: &str) -> Vec<(Token<'_>, Open)> {
             operand,
             ternary,
         };
-        if kind == Kind::Word && token.text == "class" && !matches!(before, "." | "?.") {
+        let property = matches!(before, "." | "?.");
+        if kind == Kind::Word && token.text == "class" && !property {
             stack.last_mut().expect("the outer block").class = true;
+        } else if kind == Kind::Word && token.text == "function" && !property {
+            stack.last_mut().expect("the outer block").function = expression_follows(&out, newline);
         } else if token.text == ":" {
             // `{ class: 1 }` opens no class.
-            stack.last_mut().expect("the outer block").class = false;
+            let top = stack.last_mut().expect("the outer block");
+            top.class = false;
+            top.function = false;
         }
         newline = false;
         // The bracket a token sits in: the outer one for an opening or closing one.

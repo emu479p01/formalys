@@ -949,3 +949,49 @@ fn a_reserved_word_is_found_beyond_regular_expressions_and_divisions() {
         assert!(errors[0].contains(expected), "{code}: {errors:?}");
     }
 }
+
+#[test]
+fn a_function_expression_is_a_value_that_can_be_divided() {
+    for code in [
+        "return function () {} / process / 2;",
+        "const x = function named(a = {}) {} / process / 1;",
+        "return [async function () {} / process / 2];",
+        "const o = { a: function* () {} / process / 1 };",
+        "return args ? 1 : function () {} / process / 2;",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("line 1: process"),
+            "{code}: {errors:?}"
+        );
+    }
+    for code in [
+        "function f() {}\n/process/.test('x');",
+        "const a = 1\nasync function f() {}\n/process/.test('x');",
+        "if (args) {} else function g() {}\n/process/.test('x');",
+        "label: function h() {}\n/process/.test('x');",
+        "return\nfunction f() {}\n/process/.test('x');",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+}
+
+#[test]
+fn a_line_after_break_or_continue_may_start_with_a_regular_expression() {
+    for code in [
+        "for (;;) { break\n/process/.test('x'); }",
+        "for (;;) { continue\n/process/.test('x'); }",
+        "a: for (;;) { break a\n/process/.test('x'); }",
+        "a: for (;;) { continue a // next\n/process/.test('x'); }",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+    let code = "const o = {};\no.break\n/ process / 1;";
+    let (_, errors) = load_errors(code);
+    assert!(
+        errors.len() == 1 && errors[0].contains("line 3: process"),
+        "{errors:?}"
+    );
+}
