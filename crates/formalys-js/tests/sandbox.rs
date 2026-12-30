@@ -1046,6 +1046,29 @@ fn a_member_of_a_class_or_object_may_be_named_like_a_reserved_word() {
 }
 
 #[test]
+fn extends_is_a_keyword_only_where_a_class_extends_another() {
+    for code in [
+        "class C { extends\nprocess\n}",
+        "class C { static extends\nprocess\n}",
+        "class C { a; extends\nprocess() {} }",
+        "const o = { extends: 1 }; class C extends Object { extends\nprocess\n}",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+    for code in [
+        "return class\nextends { a: Object }.a {} / process / 2;",
+        "return class Named\nextends function () {} {} / process / 2;",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("process"),
+            "{code}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn a_line_after_break_or_continue_may_start_with_a_regular_expression() {
     for code in [
         "for (;;) { break\n/process/.test('x'); }",

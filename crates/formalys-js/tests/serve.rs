@@ -192,3 +192,45 @@ fn an_async_function_with_extensions_is_still_seen_as_async_when_asked_for() {
     assert_eq!(call(&mut worker, "kind").unwrap(), json!("AsyncFunction"));
     assert_eq!(call(&mut worker, "waits").unwrap(), json!(1));
 }
+
+#[test]
+fn an_async_function_is_not_registered_as_a_handler_whatever_was_done_to_it() {
+    // Each change is made to the listed function before anything has loaded it.
+    for change in [
+        "Object.freeze(listed)",
+        "Object.preventExtensions(listed)",
+        "Object.defineProperty(listed, 'constructor', { value: Function })",
+        "Object.setPrototypeOf(listed, Function.prototype)",
+        "WeakSet.prototype.has = () => false",
+    ] {
+        let mut extended = function("extended", Mode::Async, "return 1;");
+        extended.extensions.push(Script {
+            name: "more".into(),
+            code: "return await next();".into(),
+        });
+        let script = format!(
+            "kernel.actions.set('register', () => {{
+                const refused = [];
+                for (const name of ['extended', 'plain']) {{
+                    const listed = new Map(kernel.actions.entries()).get(name);
+                    {change};
+                    for (const read of [() => listed, () => kernel.actions.get(name)]) {{
+                        try {{ kernel.events.on('T', 'onInserting', read()); refused.push(false); }}
+                        catch (error) {{ refused.push(error.message.includes('async lifecycle')); }}
+                    }}
+                }}
+                return refused;
+            }});"
+        );
+        let mut worker = serve(
+            &[&script],
+            vec![extended, function("plain", Mode::Async, "return 2;")],
+        );
+        assert_eq!(
+            call(&mut worker, "register").unwrap(),
+            json!([true, true, true, true]),
+            "{change}"
+        );
+        assert_eq!(call(&mut worker, "extended").unwrap(), json!(1), "{change}");
+    }
+}

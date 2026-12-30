@@ -28,7 +28,7 @@ const REFUSED: [&str; 21] = [
 ];
 
 /// Keywords after which a `/` starts a regular expression and a `{` an object.
-const BEFORE_VALUE: [&str; 12] = [
+const BEFORE_VALUE: [&str; 11] = [
     "return",
     "typeof",
     "delete",
@@ -40,7 +40,6 @@ const BEFORE_VALUE: [&str; 12] = [
     "case",
     "yield",
     "await",
-    "extends",
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -271,6 +270,8 @@ impl<'a> Iterator for Tokens<'a> {
         let mut kind = Kind::Punct;
         let mut operand = false;
         let mut ternary = false;
+        // The `extends` of a class: elsewhere it is only a name.
+        let mut heritage = false;
         let mut length = c.len_utf8();
 
         if word_start(c) {
@@ -298,6 +299,17 @@ impl<'a> Iterator for Tokens<'a> {
                 || label
                 || (word == "of" && previous.is_some_and(|t| t.kind == Kind::Word || t.operand)))
                 || matches!(before, "." | "?.");
+            // The keyword follows `class` or the class's name, and reads as
+            // punctuation.
+            let class = |i: usize| last[i].is_some_and(|(t, _)| t.text == "class");
+            if word == "extends"
+                && !stack.last().expect("the outer block").classes.is_empty()
+                && (class(0) || class(1))
+            {
+                heritage = true;
+                kind = Kind::Punct;
+                operand = false;
+            }
         } else if c == '#' {
             kind = Kind::Word;
             operand = true;
@@ -356,10 +368,11 @@ impl<'a> Iterator for Tokens<'a> {
                 "{" => {
                     let top = stack.last_mut().expect("the outer block");
                     // `extends {` starts the object that is extended.
-                    let heritage = keyword && before == "extends";
+                    let extended =
+                        previous.is_some_and(|t| t.kind == Kind::Punct) && before == "extends";
                     let open = if before == ")" && std::mem::take(&mut top.function) {
                         Open::Function
-                    } else if let Some(value) = (!heritage).then(|| top.classes.pop()).flatten() {
+                    } else if let Some(value) = (!extended).then(|| top.classes.pop()).flatten() {
                         Open::Class { value }
                     } else if match previous {
                         None => false,
@@ -412,7 +425,7 @@ impl<'a> Iterator for Tokens<'a> {
         };
         let property = matches!(before, "." | "?.");
         // `class` with no name, `extends` or body after it is a member's name.
-        if keyword && before == "class" && kind != Kind::Word && token.text != "{" {
+        if keyword && before == "class" && kind != Kind::Word && token.text != "{" && !heritage {
             let outer = usize::from(matches!(token.text, "(" | "["));
             let at = stack.len() - 1 - outer;
             stack[at].classes.pop();

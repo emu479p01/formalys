@@ -5,7 +5,7 @@
   const { parse, stringify } = JSON;
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const PlainFunction = Function;
-  const { getPrototypeOf, setPrototypeOf } = Reflect;
+  const { apply, setPrototypeOf } = Reflect;
   const program = parse(programJson);
   const tables = new Map(program.tables.map((t) => [t.name, t]));
   const LOG_LINES = 100;
@@ -90,7 +90,6 @@
   // Scripts share one global, so what one of them could replace is taken here.
   const URL_CHARS = 8192;
   const Str = String;
-  const { apply } = Reflect;
   const wellFormed = String.prototype.toWellFormed;
   function urlText(value) {
     const text = apply(wellFormed, Str(value), []);
@@ -219,8 +218,12 @@
       throw new ValidationError(label + ': async lifecycle handlers are not supported');
     }
   }
+  // The async actions, kept where a script cannot change the answer: it may
+  // freeze or change an action's function, and replace the methods of WeakSet.
+  const asyncActions = new WeakSet();
+  const { add: addAsync, has: isAsync } = WeakSet.prototype;
   function rejectAsync(fn, label) {
-    if (fn.constructor.name === 'AsyncFunction') throw new ValidationError(label + ': async lifecycle handlers are not supported');
+    if (apply(isAsync, asyncActions, [fn]) || fn.constructor.name === 'AsyncFunction') throw new ValidationError(label + ': async lifecycle handlers are not supported');
   }
 
   const PRE_EVENTS = ['onValidating', 'onInserting', 'onUpdating', 'onDeleting'];
@@ -248,17 +251,19 @@
   const unloaded = new WeakMap();
   function later(name) {
     let compiled;
+    const load = () => (compiled ??= fetchFunction(name));
     const handler = (ctx, args, s) => load()(ctx, args, s);
-    const load = () => {
-      if (!compiled) {
-        compiled = fetchFunction(name);
-        // An async handler is told apart by its constructor.
-        setPrototypeOf(handler, getPrototypeOf(compiled));
-      }
-      return compiled;
-    };
     unloaded.set(handler, load);
     return handler;
+  }
+  // Records the mode of an action before a script can read its function.
+  function register(name, handler, mode) {
+    if (mode === 'async') {
+      apply(addAsync, asyncActions, [handler]);
+      setPrototypeOf(handler, AsyncFunction.prototype);
+    }
+    actions.set(name, handler);
+    modes.set(name, mode);
   }
   class Actions extends Map {
     get(name) {
@@ -668,14 +673,12 @@
 
   for (const f of program.functions) {
     if (f.lazy) {
-      actions.set(f.name, later(f.name));
-      modes.set(f.name, f.mode);
+      register(f.name, later(f.name), f.mode);
       continue;
     }
     if (!f.code) continue;
     try {
-      actions.set(f.name, compile(f));
-      modes.set(f.name, f.mode);
+      register(f.name, compile(f), f.mode);
     } catch (error) {
       fail('function', f, 'Function', error);
     }
