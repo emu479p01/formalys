@@ -294,9 +294,15 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "my-key-1",
+                "disabled": true,
+                "description": "Optional. Turn it on and use a new key for each piece of work. Sending the same key and body again returns the stored answer for 24 hours and does not run the function again."
               }
             ],
-            "description": "This runs the function and can change records. Set the body to what 'What a function takes' names. Do not send it again without checking: a repeated call runs again.",
+            "description": "This runs the function and can change records. Set the body to what 'What a function takes' names. Without the Idempotency-Key header a repeated call runs again.",
             "url": {
               "raw": "{{baseUrl}}/api/v1/functions/{{functionName}}",
               "host": [

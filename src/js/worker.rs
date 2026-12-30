@@ -1,5 +1,7 @@
 use crate::{meta::Registry, own_program};
-use formalys_js::{Limits, LoadError, Prepared, Program, ScriptError, Worker, WorkerCommand};
+use formalys_js::{
+    LOAD_BYTES, Limits, LoadError, Prepared, Program, ScriptError, Worker, WorkerCommand,
+};
 use std::{
     ops::{Deref, DerefMut},
     path::PathBuf,
@@ -360,11 +362,32 @@ fn prepare(registry: &Registry, check: bool) -> Result<Option<Arc<Prepared>>, Sc
         return Ok(None);
     }
     check_size(code)?;
-    Ok(Some(Arc::new(if check {
+    let prepared = if check {
         Prepared::to_check(&program)
     } else {
         Prepared::to_serve(&program)
-    })))
+    };
+    check_wire(code, prepared.wire_bytes())?;
+    Ok(Some(Arc::new(prepared)))
+}
+
+/// Refused like [`check_size`]: the engine takes the program only up to
+/// [`LOAD_BYTES`], and no second try changes that.
+fn check_wire(code: usize, wire: usize) -> Result<(), ScriptError> {
+    if wire <= LOAD_BYTES {
+        return Ok(());
+    }
+    Err(ScriptError::new(
+        "ScriptSize",
+        format!(
+            "Script code of this instance is {:.1} MiB, but the script engine would receive it \
+             as {:.1} MiB; the limit is {} MiB. A control character such as a vertical tab counts \
+             as six bytes",
+            mib(code),
+            mib(wire),
+            LOAD_BYTES >> 20
+        ),
+    ))
 }
 
 fn spawn(
@@ -497,6 +520,29 @@ mod tests {
         assert_eq!(
             errors[0].error,
             "Script code of this instance would be 100.5 MiB; the limit is 100 MiB"
+        );
+    }
+
+    #[test]
+    fn code_too_large_to_send_is_refused_with_its_size_and_the_limit() {
+        // JSON writes a vertical tab as six bytes.
+        let code = "\u{b}".repeat(44 << 20);
+        let registry = crate::meta::build_registry(&[
+            serde_json::json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"}]}),
+            serde_json::json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Base",
+                "layer":"DEV","code":code}),
+        ])
+        .unwrap();
+        let Err(super::PublicationError::Refused(errors)) = super::validate_publication(&registry)
+        else {
+            panic!("too much to send");
+        };
+        assert_eq!(errors[0].kind, super::TOO_LARGE);
+        assert_eq!(
+            errors[0].error,
+            "Script code of this instance is 44.0 MiB, but the script engine would receive it as \
+             264.0 MiB; the limit is 256 MiB. A control character such as a vertical tab counts \
+             as six bytes"
         );
     }
 

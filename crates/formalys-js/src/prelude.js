@@ -241,21 +241,25 @@
     },
   });
   // A function whose code was not sent with the program is fetched and compiled
-  // when code first asks for it.
-  const PENDING = Symbol('pending');
+  // when it is first called or asked for by name. Until then the map holds a
+  // function that does that, so the methods of Map work and listing loads none.
+  const unloaded = new WeakMap();
+  function later(name) {
+    let handler;
+    const load = () => (handler ??= fetchFunction(name));
+    const first = (ctx, args, s) => load()(ctx, args, s);
+    unloaded.set(first, load);
+    return first;
+  }
   class Actions extends Map {
     get(name) {
       const value = super.get(name);
-      if (value !== PENDING) return value;
-      const handler = fetchFunction(name);
+      const load = unloaded.get(value);
+      if (!load) return value;
+      const handler = load();
       super.set(name, handler);
       return handler;
     }
-    #all() { for (const [name, value] of super.entries()) if (value === PENDING) this.get(name); }
-    values() { this.#all(); return super.values(); }
-    entries() { this.#all(); return super.entries(); }
-    forEach(callback, self) { this.#all(); return super.forEach(callback, self); }
-    [Symbol.iterator]() { return this.entries(); }
   }
   const actions = new Actions();
 
@@ -658,7 +662,7 @@
 
   for (const f of program.functions) {
     if (f.lazy) {
-      actions.set(f.name, PENDING);
+      actions.set(f.name, later(f.name));
       modes.set(f.name, f.mode);
       continue;
     }

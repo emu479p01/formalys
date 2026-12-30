@@ -27,8 +27,9 @@
 1.11.0 keeps schema 11. Update from 1.10.0 in the browser or on the command line; records and settings stay.
 
 - **Programs with a function token:** a `429` can now carry the code `busy` beside `rate_limit`. A program that checks the code must accept both. One that only follows `Retry-After` needs no change.
+- **Scripts:** a function listed from `kernel.actions` loads when it is called. A broken one fails at the call and no longer when it is listed. `kernel.actions.get(name)` works as before.
 - **Results on forms** are closed by default. Set **Result** of a form button to open it from the start.
-- **Rollback to 1.10.0:** first take the result setting out of every form button, in the Designer or with a package. 1.10.0 does not know it.
+- **Rollback to 1.10.0:** first take the result setting out of every form button, in the Designer or with a package. 1.10.0 does not know it. It also ignores `Idempotency-Key`, so a repeated call runs again.
 - **Packages:** 1.10.0 refuses a package with this setting. Update the receiving instance first.
 
 ## Moving to 1.10.0

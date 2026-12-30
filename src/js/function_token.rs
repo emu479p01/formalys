@@ -108,6 +108,7 @@ pub(crate) fn drop_missing(db: &Connection, registry: &Registry) -> rusqlite::Re
             "DELETE FROM FW_FunctionTokenScope WHERE functionName=?1",
             [name],
         )?;
+        db.execute("DELETE FROM FW_FunctionCall WHERE functionName=?1", [name])?;
     }
     Ok(())
 }
