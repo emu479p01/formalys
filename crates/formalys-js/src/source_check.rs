@@ -70,7 +70,10 @@ enum Open {
     /// The body of a function expression: a value once it closes.
     Function,
     Object,
-    Class,
+    Class {
+        /// The body of a class expression: a value once it closes.
+        value: bool,
+    },
     Paren {
         /// The parentheses of `if`, `while`, `for` or `with`.
         condition: bool,
@@ -84,8 +87,9 @@ struct Frame {
     open: Open,
     /// `?` still waiting for their `:`.
     ternaries: u32,
-    /// `class` was read here and its body has not opened yet.
-    class: bool,
+    /// Each `class` read here whose body has not opened yet, the latest last:
+    /// whether it is an expression.
+    classes: Vec<bool>,
     /// The same for the `function` of an expression.
     function: bool,
 }
@@ -94,7 +98,7 @@ fn frame(open: Open) -> Frame {
     Frame {
         open,
         ternaries: 0,
-        class: false,
+        classes: Vec::new(),
         function: false,
     }
 }
@@ -172,7 +176,7 @@ fn template_length(rest: &str) -> Option<(usize, bool)> {
     None
 }
 
-/// Whether a `function` read after these tokens is an expression and not a
+/// Whether a `function` or `class` read after these tokens is an expression and not a
 /// declaration of its own.
 fn expression_follows(last: &Last<'_>, mut newline: bool) -> bool {
     let mut skip = 0;
@@ -266,6 +270,8 @@ impl<'a> Iterator for Tokens<'a> {
         let mut kind = Kind::Punct;
         let mut operand = false;
         let mut ternary = false;
+        // The `extends` of a class: elsewhere it is only a name.
+        let mut heritage = false;
         let mut length = c.len_utf8();
 
         if word_start(c) {
@@ -293,6 +299,17 @@ impl<'a> Iterator for Tokens<'a> {
                 || label
                 || (word == "of" && previous.is_some_and(|t| t.kind == Kind::Word || t.operand)))
                 || matches!(before, "." | "?.");
+            // The keyword follows `class` or the class's name, and reads as
+            // punctuation.
+            let class = |i: usize| last[i].is_some_and(|(t, _)| t.text == "class");
+            if word == "extends"
+                && !stack.last().expect("the outer block").classes.is_empty()
+                && (class(0) || class(1))
+            {
+                heritage = true;
+                kind = Kind::Punct;
+                operand = false;
+            }
         } else if c == '#' {
             kind = Kind::Word;
             operand = true;
@@ -350,10 +367,13 @@ impl<'a> Iterator for Tokens<'a> {
                 "[" => stack.push(frame(Open::Bracket)),
                 "{" => {
                     let top = stack.last_mut().expect("the outer block");
-                    let open = if std::mem::take(&mut top.class) {
-                        Open::Class
-                    } else if before == ")" && std::mem::take(&mut top.function) {
+                    // `extends {` starts the object that is extended.
+                    let extended =
+                        previous.is_some_and(|t| t.kind == Kind::Punct) && before == "extends";
+                    let open = if before == ")" && std::mem::take(&mut top.function) {
                         Open::Function
+                    } else if let Some(value) = (!extended).then(|| top.classes.pop()).flatten() {
+                        Open::Class { value }
                     } else if match previous {
                         None => false,
                         Some(t) if t.kind == Kind::Word => {
@@ -377,7 +397,8 @@ impl<'a> Iterator for Tokens<'a> {
                     let closed = (stack.len() > 1).then(|| stack.pop().expect("open").open);
                     operand = match closed {
                         Some(Open::Paren { condition }) => !condition,
-                        Some(Open::Block | Open::Class) => false,
+                        Some(Open::Block) => false,
+                        Some(Open::Class { value }) => value,
                         Some(Open::Function) => true,
                         _ => true,
                     };
@@ -403,15 +424,24 @@ impl<'a> Iterator for Tokens<'a> {
             ternary,
         };
         let property = matches!(before, "." | "?.");
+        // `class` with no name, `extends` or body after it is a member's name.
+        if keyword && before == "class" && kind != Kind::Word && token.text != "{" && !heritage {
+            let outer = usize::from(matches!(token.text, "(" | "["));
+            let at = stack.len() - 1 - outer;
+            stack[at].classes.pop();
+        }
         if kind == Kind::Word && token.text == "class" && !property {
-            stack.last_mut().expect("the outer block").class = true;
+            let value = expression_follows(last, newline);
+            stack
+                .last_mut()
+                .expect("the outer block")
+                .classes
+                .push(value);
         } else if kind == Kind::Word && token.text == "function" && !property {
             stack.last_mut().expect("the outer block").function = expression_follows(last, newline);
         } else if token.text == ":" {
-            // `{ class: 1 }` opens no class.
-            let top = stack.last_mut().expect("the outer block");
-            top.class = false;
-            top.function = false;
+            // `{ function: 1 }` opens no function.
+            stack.last_mut().expect("the outer block").function = false;
         }
         // The bracket a token sits in: the outer one for an opening or closing one.
         let within = match token.text {
@@ -441,7 +471,7 @@ struct Start<'a> {
 
 /// Whether this word names a member of an object literal or class.
 fn member_name(token: Token<'_>, within: Open, start: Start<'_>, next: &str) -> bool {
-    if !matches!(within, Open::Object | Open::Class) {
+    if !matches!(within, Open::Object | Open::Class { .. }) {
         return false;
     }
     let starts = match start.after {
@@ -453,7 +483,7 @@ fn member_name(token: Token<'_>, within: Open, start: Start<'_>, next: &str) -> 
         }
     };
     // In an object literal `{ name }` reads the word; only a method does not.
-    starts && (within == Open::Class || next == "(")
+    starts && (matches!(within, Open::Class { .. }) || next == "(")
 }
 
 /// The first refused word of the code, as `line N: word`.

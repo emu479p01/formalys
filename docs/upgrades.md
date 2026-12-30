@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.12.0](#moving-to-1120)
 - [Moving to 1.11.0](#moving-to-1110)
 - [Moving to 1.10.0](#moving-to-1100)
 - [Moving to 1.9.1](#moving-to-191)
@@ -21,6 +22,15 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.12.0
+
+1.12.0 keeps schema 11 and adds no settings to applications. Update from 1.11.0 in the browser or on the command line; records and settings stay.
+
+- **Large changes** are prepared one at a time. A second preview, confirmation or removal waits until the first one is ready.
+- **"Workspace changed"** can appear a little more often: when someone publishes a change while yours is being prepared, nothing is stored and you validate again.
+- **Scripts:** a word that is not available can now be reported in code where the check overlooked it, after a class or in a class field. The published application keeps running; correct the code before you publish it again.
+- **Rollback to 1.11.0** needs no preparation.
 
 ## Moving to 1.11.0
 
