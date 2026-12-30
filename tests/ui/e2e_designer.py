@@ -403,6 +403,9 @@ def run_all_tests():
             tested_kinds["reloaded"].add("app")
 
             # Add CUS model `custom` to `sales` -> verifies P12 #9 model review modal!
+            # The tree shows the application of the page only; switch back to `sales`.
+            assert page.locator('[data-testid="tree-app-sales"]').count() == 0
+            page.select_option('[data-testid="designer-app-switcher"]', "sales")
             page.click('[data-testid="tree-add-model-sales"]')
             page.wait_for_selector('[data-testid="model-modal-name"]')
             page.fill('[data-testid="model-modal-label"]', "Customer Layer")

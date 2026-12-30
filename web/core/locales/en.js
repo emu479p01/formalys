@@ -769,6 +769,8 @@ export const EN_MESSAGES = {
   'ui.designer.execReadOnly': 'Only a Master Admin may create, edit, or delete event rules and business actions.',
   'ui.designer.securityReadOnly': 'Only a Master Admin may create, edit, or delete roles, permission groups, and permissions.',
   'ui.designer.appReadOnly': 'You do not have permission to customize this application. Ask a Master Admin for Customize access.',
+  'ui.designer.allApps': 'All applications',
+  'ui.designer.appSwitcher': 'Application',
   'ui.designer.treeSearch': 'Search applications and items…',
   'ui.designer.treeToggle': 'Show or hide {name}',
   'ui.designer.treeEmptyDev': 'No applications yet. Click Create application to build your first one.',
