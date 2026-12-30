@@ -801,8 +801,11 @@ export function mountFormPage(container, context) {
           if (after === 'gone') {
             // The record is gone, so the list says that the function finished.
             leaveListNotice(done);
-            await router.replace(`/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`, { skipGuard: true });
-            leaveListNotice(null);
+            try {
+              await router.replace(`/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`, { skipGuard: true });
+            } finally {
+              leaveListNotice(null);
+            }
             return;
           }
           statusHost.append(...done);

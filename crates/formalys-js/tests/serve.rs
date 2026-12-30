@@ -104,3 +104,32 @@ fn scripts_see_the_functions_they_list() {
         json!([["list", "f"], ["function", "function"]])
     );
 }
+
+#[test]
+fn the_map_methods_read_a_function_that_is_not_loaded_yet() {
+    let mut worker = serve(
+        &["kernel.actions.set('read', (ctx, args, s) =>
+            Map.prototype.get.call(kernel.actions, 'f')(ctx, args, s));"],
+        vec![function("f", Mode::Transactional, "return 7;")],
+    );
+    assert_eq!(call(&mut worker, "read").unwrap(), json!(7));
+}
+
+#[test]
+fn listing_the_functions_does_not_load_them() {
+    let mut worker = serve(
+        &["kernel.actions.set('list', (ctx, args, s) => {
+            const all = new Map(kernel.actions.entries());
+            const types = [];
+            kernel.actions.forEach((f) => types.push(typeof f));
+            return [all.get('good')(ctx, args, s), types.length, [...kernel.actions.values()].length];
+        });"],
+        vec![
+            function("good", Mode::Transactional, "return 1;"),
+            function("broken", Mode::Transactional, "return ("),
+        ],
+    );
+    assert_eq!(call(&mut worker, "list").unwrap(), json!([1, 3, 3]));
+    let error = call(&mut worker, "broken").unwrap_err();
+    assert_eq!(error.name, "ScriptLoadError", "{error}");
+}

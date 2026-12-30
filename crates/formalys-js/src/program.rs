@@ -211,6 +211,12 @@ impl Prepared {
         }
     }
 
+    /// The bytes a worker receives: the program as JSON, in which some
+    /// characters take up to six bytes.
+    pub fn wire_bytes(&self) -> usize {
+        self.wire.len()
+    }
+
     /// All script code of the metadata.
     pub fn code_bytes(&self) -> usize {
         self.code_bytes

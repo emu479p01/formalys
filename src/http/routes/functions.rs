@@ -11,6 +11,7 @@ use crate::{
     js::{
         action::{Action, Credential},
         function_token::{self as token, Live},
+        idempotency::{self, Repeat},
     },
 };
 use axum::{
@@ -64,6 +65,7 @@ async fn sign_in(
     state
         .db(move |db| {
             let tx = db.transaction()?;
+            idempotency::expire(&tx)?;
             let found = match secret {
                 Some(secret) => token::find(&tx, &secret)?,
                 None => None,
@@ -137,7 +139,26 @@ fn token_action(state: &AppState, live: Live, email: String, name: String, args:
         args,
         state_dir: state.instance.state_dir.clone(),
         environment: state.instance.environment,
+        repeat: None,
     }
+}
+
+/// Whether a call that has no place to run in can still be told what its key holds.
+/// It counts against the limit like any call.
+async fn stored_for(
+    state: &AppState,
+    token: i64,
+    name: &str,
+    key: Option<[u8; 32]>,
+) -> ApiResult<bool> {
+    let Some(key) = key else {
+        return Ok(false);
+    };
+    let name = name.to_owned();
+    let known = state
+        .db(move |db| Ok(idempotency::known(db, token, &name, &key)?))
+        .await?;
+    Ok(known && state.function_calls.count(token).is_ok())
 }
 
 /// What the function takes, for a token that may run it.
@@ -172,31 +193,47 @@ async fn run(
         SignIn::Wait(seconds) => return Ok(too_many(seconds)),
         SignIn::Refused => return Err(ApiError::unauthenticated()),
     };
+    let key = idempotency::key(&headers)?;
     let running = match state.function_calls.start(live.id) {
-        Ok(running) => running,
-        Err(token::Refusal::OwnLimit(seconds)) => return Ok(too_many(seconds)),
-        Err(token::Refusal::Busy) => {
-            return Ok(refused(
-                "busy",
-                "The server is busy with other calls. Try again later",
-                token::BUSY_RETRY_SECONDS,
-            ));
+        Ok(running) => Some(running),
+        Err(refusal) => {
+            if !stored_for(&state, live.id, &name, key).await? {
+                return Ok(match refusal {
+                    token::Refusal::OwnLimit(seconds) => too_many(seconds),
+                    token::Refusal::Busy => refused(
+                        "busy",
+                        "The server is busy with other calls. Try again later",
+                        token::BUSY_RETRY_SECONDS,
+                    ),
+                });
+            }
+            None
         }
     };
     let args = match body {
         Ok(body) => body.map_or_else(|| json!({}), |Json(value)| value),
         Err(rejection) => return Ok(rejection.into_response()),
     };
-    let action = token_action(&state, live, email, name.clone(), args);
+    let mut action = token_action(&state, live, email, name.clone(), args);
+    action.repeat = key.map(|key| Repeat {
+        token: live.id,
+        key,
+        args: [0; 32],
+        only_stored: running.is_none(),
+    });
     // Its own task: the call, its audit row and its place in the limits end
     // together, also when the program stops waiting.
     tokio::spawn(async move {
         let _running = running;
         let result = super::actions::execute(&state, action).await;
-        let outcome = match &result {
-            Ok(_) => "success",
-            Err(error) if error.status.is_server_error() => "failed",
-            Err(_) => "denied",
+        // A replayed answer may be a failure with its own status.
+        let status = result
+            .as_ref()
+            .map_or_else(|error| error.status, |response| response.status());
+        let outcome = match status {
+            status if status.is_success() => "success",
+            status if status.is_server_error() => "failed",
+            _ => "denied",
         };
         state
             .db(move |db| {
@@ -223,7 +260,7 @@ async fn run(
                 Ok(())
             })
             .await?;
-        result.map(|value| Json(value).into_response())
+        result
     })
     .await
     .map_err(|_| ApiError::internal())?

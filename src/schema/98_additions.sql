@@ -44,3 +44,18 @@ CREATE TABLE IF NOT EXISTS FW_FunctionTokenScope (
     functionName TEXT NOT NULL,
     PRIMARY KEY(tokenId, functionName)
 ) STRICT;
+
+-- A function call with an Idempotency-Key, kept for 24 hours: SHA-256 of the key and of the
+-- arguments, and the answer. Without a status the call started and has not ended. The answer
+-- of an ended call is missing when it was too large to keep.
+CREATE TABLE IF NOT EXISTS FW_FunctionCall (
+    tokenId INTEGER NOT NULL REFERENCES FW_FunctionToken(id) ON DELETE CASCADE,
+    functionName TEXT NOT NULL,
+    keyHash BLOB NOT NULL CHECK(length(keyHash) = 32),
+    argsHash BLOB NOT NULL CHECK(length(argsHash) = 32),
+    status INTEGER,
+    answer TEXT,
+    createdAt INTEGER NOT NULL DEFAULT(unixepoch()),
+    PRIMARY KEY(tokenId, functionName, keyHash)
+) STRICT;
+CREATE INDEX IF NOT EXISTS FW_FunctionCall_createdAt ON FW_FunctionCall(createdAt);
