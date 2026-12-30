@@ -20,7 +20,7 @@ A program can read views with a view token, run functions with a function token,
 |---|---|---|---|
 | View token | **Settings → View Tokens** (Master Admin) | `/api/views/<name>/schema`, `/data` and `/export` | No |
 | Function token | **Settings → Function Tokens** (Master Admin) | `/api/v1/functions` | What the chosen functions do |
-| AI token | **AI Tools** in your account | `/mcp` and `/api/v1/ai/*` | Only proposals in DEV, which a person reviews |
+| AI token | **AI tools** in your account | `/mcp` and `/api/v1/ai/*` | Only proposals in DEV, which a person reviews |
 
 Only a function token can change business records, and only through the functions chosen for it. The kinds are not interchangeable. See [View tokens](administration.md#view-tokens) and [AI tools](ai-tools.md).
 
@@ -31,11 +31,13 @@ curl -sS https://forms.example.com/api/views/open_orders/data \
   -H "Authorization: Bearer $FORMALYS_VIEW_TOKEN"
 ```
 
-The answer is JSON. The token reads only the views chosen for it, with the present rights of the account that created it.
+The answer is JSON. A view may need parameters: `GET /api/views/<name>/schema` lists them. Send each required one as `param.<name>=<value>` in the address of `/data` and `/export`; without it the answer is `422`.
+
+The token reads only the views chosen for it, with the present rights of the account that created it.
 
 ## Run a function
 
-A Master Admin creates the token: a name, the functions it may run, the account it runs as, and an expiry. The secret is shown once. For each outside system, use one token and a separate account with only the roles it needs. Records then show which system wrote them.
+A Master Admin creates the token: a name, the functions it may run, the account it runs as, and an optional expiry. The secret is shown once. For each outside system, use one token and a separate account with only the roles it needs. Records then show which system wrote them.
 
 **1. Ask what a function takes**
 
@@ -55,7 +57,7 @@ curl -sS https://forms.example.com/api/v1/functions/SALES_Reject \
   -d '{"recordId": 42, "reason": "Budget used up"}'
 ```
 
-A function with a query also takes `{"query": {"filters": [{"field": "status", "op": "=", "value": 1}]}}`. Without `query`, its own filters apply. Locked filters always apply.
+A function with a query also takes `{"query": {"filters": [{"field": "status", "op": "=", "value": 1}]}}`. Without `query`, its own filters that have a value apply. Locked filters always apply.
 
 | Answer | Meaning |
 |---|---|
@@ -72,14 +74,14 @@ A function with a query also takes `{"query": {"filters": [{"field": "status", "
 
 ## Behind Cloudflare Access
 
-**Status: tested for views** on 2026-12-29, with Formalys behind a real Access application: a program with both credentials reads a view, and requests without a service token, with a wrong one or without a matching policy stop at Access. Not tested: AI tokens through Access, and expired credentials.
+**Status: tested for views** on 2026-12-29, with Formalys behind a real Access application: a program with both credentials reads a view, and requests without a service token, with a wrong one or without a matching policy stop at Access. Not tested: function tokens and AI tokens through Access, and expired credentials.
 
 Access checks a request before it reaches Formalys. It does not know Formalys tokens, so it sends a program that has only a Formalys token to its sign-in page. The program needs two credentials, one for each layer:
 
 | Layer | Credential | Headers | Decides |
 |---|---|---|---|
 | Cloudflare Access | Service token | `CF-Access-Client-Id`, `CF-Access-Client-Secret` | Whether the request may reach Formalys |
-| Formalys | View token or AI token | `Authorization: Bearer <secret>` | What the request may read or propose |
+| Formalys | View token, function token or AI token | `Authorization: Bearer <secret>` | What the request may read, run or propose |
 
 Neither replaces the other. A service token gives no rights in Formalys.
 
@@ -118,7 +120,7 @@ Do not follow redirects, and check the status and `Content-Type` before you read
 | `401` with an HTML page | Cloudflare Access | Service token wrong, expired or turned off |
 | `403` with an HTML page | Cloudflare Access | Service token known, but no Service Auth policy of this application allows it |
 | `401` with JSON, code `unauthenticated` | Formalys | Formalys token missing, wrong, expired or revoked |
-| `404` with JSON | Formalys | The view does not exist, or the token or its creator may not read it |
+| `404` with JSON | Formalys | The view or function does not exist, or the token or its account may not use it |
 | `403` with JSON | Formalys | The action is not allowed, or the request came with another `Host` than the instance's own |
 
 `/mcp` answers a refused tool call as MCP does: status `200` with `"isError": true` in the result. Check that field as well.
@@ -131,7 +133,7 @@ Asking again with the same credentials does not help in any of these cases.
 
 ## Try it with Postman
 
-Import [Formalys API Starter](postman/formalys-api-starter.postman_collection.json) into Postman. It is one file with empty variables, and it needs no environment.
+Import [Formalys API Starter](postman/formalys-api-starter.postman_collection.json) into Postman. It is one file with empty variables, and it needs no environment. If an older Formalys environment is still selected, switch to **No environment**: its values win over those of the collection.
 
 1. Open the **Variables** tab of the collection and set `baseUrl` to the address of your instance, without a slash at the end.
 2. Behind Cloudflare Access, set `cfClientId` and `cfClientSecret`. Leave both empty without it.
@@ -152,6 +154,6 @@ The values are saved in the collection. Remove them before you share or export i
 
 - Keep both credentials in the secret store of the program, never in a URL, a repository or a log.
 - Give each program its own pair, so you can end one without the others.
-- Each has its own end date; a view token can also be made without one. Note the earlier date.
-- **Replace a view token:** create the new one, change the program, check that it works, then revoke the old one.
+- Each has its own end date; a view or function token can also be made without one. Note the earlier date.
+- **Replace a view or function token:** create the new one, change the program, check that it works, then revoke the old one.
 - **Leaked:** revoke the Formalys token and the Cloudflare service token. Ending only one leaves the other valid.

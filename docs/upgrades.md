@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.11.0](#moving-to-1110)
 - [Moving to 1.10.0](#moving-to-1100)
 - [Moving to 1.9.1](#moving-to-191)
 - [Moving to 1.9.0](#moving-to-190)
@@ -20,6 +21,15 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.11.0
+
+1.11.0 keeps schema 11. Update from 1.10.0 in the browser or on the command line; records and settings stay.
+
+- **Programs with a function token:** a `429` can now carry the code `busy` beside `rate_limit`. A program that checks the code must accept both. One that only follows `Retry-After` needs no change.
+- **Results on forms** are closed by default. Set **Result** of a form button to open it from the start.
+- **Rollback to 1.10.0:** first take the result setting out of every form button, in the Designer or with a package. 1.10.0 does not know it.
+- **Packages:** 1.10.0 refuses a package with this setting. Update the receiving instance first.
 
 ## Moving to 1.10.0
 
