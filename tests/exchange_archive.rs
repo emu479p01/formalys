@@ -6,6 +6,7 @@ use formalys::auth::Caller;
 use formalys::http::{app, state::*};
 use formalys::schema;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 const ORIGIN: &str = "https://forms.example.test";
@@ -948,4 +949,135 @@ async fn an_archived_document_names_the_table_of_its_header() {
     let payload: Value =
         serde_json::from_slice(&std::fs::read(h.dir.join("archive").join(path)).unwrap()).unwrap();
     assert_eq!(payload["table"], "SALES_Order");
+}
+
+#[tokio::test]
+async fn a_restored_attachment_keeps_its_author_and_time() {
+    let restored = restore_attachments(false).await;
+    assert_eq!(restored, vec![("alex@example.test".to_string(), 1000); 3]);
+}
+
+#[tokio::test]
+async fn an_attachment_archived_without_author_and_time_gets_the_restorers() {
+    for (author, at) in restore_attachments(true).await {
+        assert_eq!(author, "owner@example.test");
+        assert!(at > 1000);
+    }
+}
+
+/// Archives an order with a note, a link and a file that someone else added long
+/// ago, restores it, and returns the author and time of each attachment.
+async fn restore_attachments(strip: bool) -> Vec<(String, i64)> {
+    let h = harness().await;
+    let id = make_order(&h, "OLD-1", "2001-01-01").await;
+    let base = format!("/api/attachments/SALES_Order/{id}");
+    for (kind, body) in [
+        ("note", json!({"text": "checked"})),
+        ("url", json!({"url": "https://example.test/x"})),
+    ] {
+        let (status, body) = send(
+            &h.app,
+            "POST",
+            &format!("{base}/{kind}"),
+            Some(owner()),
+            Some(body),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, _, body) = raw(
+        &h.app,
+        "POST",
+        &format!("{base}/file"),
+        Some(owner()),
+        Some("multipart/form-data; boundary=b".into()),
+        b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--b--\r\n".to_vec(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    // Someone else added all three, long ago.
+    rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute_batch("UPDATE FW_Attachment SET createdBy='alex@example.test', createdAt=1000")
+        .unwrap();
+
+    let (status, body) = send(
+        &h.app,
+        "PUT",
+        "/api/system/archive/policies/SALES_OrderEntity",
+        Some(owner()),
+        Some(json!({"ageDays": 0})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/system/archive/SALES_OrderEntity/run",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(body["archived"], 1, "{status} {body}");
+    let (_, body) = send(
+        &h.app,
+        "GET",
+        "/api/system/archive/documents",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    let archive_id = body["items"][0]["archiveId"].as_str().unwrap().to_string();
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    if strip {
+        // An archive written without these two values.
+        let path: String = db
+            .query_row("SELECT payloadPath FROM FW_ArchiveDocument", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let path = formalys::data::archive::root(&h.dir).join(path);
+        let mut payload: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for attachment in payload["attachments"].as_array_mut().unwrap() {
+            let attachment = attachment.as_object_mut().unwrap();
+            attachment.remove("createdBy");
+            attachment.remove("createdAt");
+        }
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let checksum: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        db.execute("UPDATE FW_ArchiveDocument SET checksum=?1", [checksum])
+            .unwrap();
+    }
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        &format!("/api/system/archive/documents/{archive_id}/restore"),
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let mut statement = db
+        .prepare("SELECT createdBy, createdAt FROM FW_Attachment")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
 }

@@ -211,8 +211,16 @@ def save_user(page):
     page.wait_for_selector(tid("user-form-save"), state="detached")
 
 
-def general_role(page, role):
-    return page.locator(".modal-body label.checkbox-row", has_text=role).locator("input")
+def pick_role(page, role):
+    page.fill(tid("user-role-search"), role)
+    page.click(tid(f"user-role-option-{role}"))
+    page.wait_for_selector(tid(f"user-role-chip-{role}"))
+    page.press(tid("user-role-search"), "Escape")
+
+
+def remove_role(page, role):
+    page.click(tid(f"user-role-remove-{role}"))
+    page.wait_for_selector(tid(f"user-role-chip-{role}"), state="detached")
 
 
 def account(page, email):
@@ -349,8 +357,11 @@ def test_no_role(page, person_context, origin, errors):
     page.check(tid("user-grant-customize-sales"))
     check("Sales" in warnings.inner_text(), f"c: no warning for Open without role")
     check(page.locator(tid("user-form-save")).is_enabled(), "c: the warning blocks saving")
-    labels = page.locator(".modal-body label.checkbox-row .role-label").all_inner_texts()
+    page.click(tid("user-role-search"))
+    labels = page.locator(f'{tid("user-role-listbox")} .role-label').all_inner_texts()
+    check("Sales User" in labels, f"c: the roles to choose from: {labels}")
     check("Sales Admin" not in labels, f"c: App Admin listed twice: {labels}")
+    # The list stays open here: saving below takes one click all the same.
     shot(page, "user-editor-warning-en-desktop")
     save_user(page)
 
@@ -440,7 +451,7 @@ def test_starter_role(page, person, origin):
     # Taking App Admin away also took the right to change the app; give it again.
     check(not page.is_checked(tid("user-grant-customize-sales")), "d: Customize outlived App Admin")
     page.check(tid("user-grant-customize-sales"))
-    general_role(page, "SALES_User").check()
+    pick_role(page, "SALES_User")
     check(
         page.locator(tid("user-open-no-role-warnings")).inner_text().strip() == "",
         "d: warning although the person has a role of the app",
@@ -688,7 +699,7 @@ def test_looks(page, person, person_context, origin):
         row.locator("button.btn-sm").first.wait_for()
         row.get_by_role("button", name="แก้ไข" if locale == "th" else "Edit", exact=True).click()
         page.wait_for_selector(tid("user-grant-admin-sales"))
-        general_role(page, "SALES_User").uncheck()
+        remove_role(page, "SALES_User")
         page.check(tid("user-grant-open-sales"))
         page.locator(tid("user-grant-admin-sales")).scroll_into_view_if_needed()
         check_fits(page, f"user editor {tag}")

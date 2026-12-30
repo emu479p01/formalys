@@ -1018,6 +1018,14 @@
                 "showOnCreate": {
                   "type": "boolean"
                 },
+                "resultDisplay": {
+                  "type": "string",
+                  "enum": [
+                    "hidden",
+                    "expandable",
+                    "expanded"
+                  ]
+                },
                 "picker": {
                   "additionalProperties": false,
                   "type": "object",
@@ -1420,6 +1428,14 @@
                       },
                       "showOnCreate": {
                         "type": "boolean"
+                      },
+                      "resultDisplay": {
+                        "type": "string",
+                        "enum": [
+                          "hidden",
+                          "expandable",
+                          "expanded"
+                        ]
                       },
                       "picker": {
                         "additionalProperties": false,
@@ -2654,6 +2670,14 @@
                 "showOnCreate": {
                   "type": "boolean"
                 },
+                "resultDisplay": {
+                  "type": "string",
+                  "enum": [
+                    "hidden",
+                    "expandable",
+                    "expanded"
+                  ]
+                },
                 "picker": {
                   "additionalProperties": false,
                   "type": "object",
@@ -2924,6 +2948,14 @@
                       "showOnCreate": {
                         "type": "boolean"
                       },
+                      "resultDisplay": {
+                        "type": "string",
+                        "enum": [
+                          "hidden",
+                          "expandable",
+                          "expanded"
+                        ]
+                      },
                       "picker": {
                         "additionalProperties": false,
                         "type": "object",
@@ -3188,6 +3220,14 @@
                       },
                       "showOnCreate": {
                         "type": "boolean"
+                      },
+                      "resultDisplay": {
+                        "type": "string",
+                        "enum": [
+                          "hidden",
+                          "expandable",
+                          "expanded"
+                        ]
                       },
                       "picker": {
                         "additionalProperties": false,
@@ -7977,6 +8017,14 @@
                               "showOnCreate": {
                                 "type": "boolean"
                               },
+                              "resultDisplay": {
+                                "type": "string",
+                                "enum": [
+                                  "hidden",
+                                  "expandable",
+                                  "expanded"
+                                ]
+                              },
                               "picker": {
                                 "additionalProperties": false,
                                 "type": "object",
@@ -8379,6 +8427,14 @@
                                     },
                                     "showOnCreate": {
                                       "type": "boolean"
+                                    },
+                                    "resultDisplay": {
+                                      "type": "string",
+                                      "enum": [
+                                        "hidden",
+                                        "expandable",
+                                        "expanded"
+                                      ]
                                     },
                                     "picker": {
                                       "additionalProperties": false,
@@ -9613,6 +9669,14 @@
                               "showOnCreate": {
                                 "type": "boolean"
                               },
+                              "resultDisplay": {
+                                "type": "string",
+                                "enum": [
+                                  "hidden",
+                                  "expandable",
+                                  "expanded"
+                                ]
+                              },
                               "picker": {
                                 "additionalProperties": false,
                                 "type": "object",
@@ -9883,6 +9947,14 @@
                                     "showOnCreate": {
                                       "type": "boolean"
                                     },
+                                    "resultDisplay": {
+                                      "type": "string",
+                                      "enum": [
+                                        "hidden",
+                                        "expandable",
+                                        "expanded"
+                                      ]
+                                    },
                                     "picker": {
                                       "additionalProperties": false,
                                       "type": "object",
@@ -10147,6 +10219,14 @@
                                     },
                                     "showOnCreate": {
                                       "type": "boolean"
+                                    },
+                                    "resultDisplay": {
+                                      "type": "string",
+                                      "enum": [
+                                        "hidden",
+                                        "expandable",
+                                        "expanded"
+                                      ]
                                     },
                                     "picker": {
                                       "additionalProperties": false,

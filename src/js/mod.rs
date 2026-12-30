@@ -5,6 +5,7 @@ pub(crate) mod function_token;
 pub(crate) mod hooks;
 pub mod host_api;
 mod http_service;
+pub(crate) mod idempotency;
 pub(crate) mod mail;
 pub(crate) mod params;
 #[cfg(feature = "js-test-seam")]

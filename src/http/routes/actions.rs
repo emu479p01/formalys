@@ -14,6 +14,7 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use serde::Deserialize;
@@ -163,6 +164,7 @@ async fn describe(
         args: Value::Null,
         state_dir: state.instance.state_dir.clone(),
         environment: state.instance.environment,
+        repeat: None,
     };
     state.db(move |db| action.describe(db)).await.map(Json)
 }
@@ -173,7 +175,7 @@ async fn invoke(
     Path(name): Path<String>,
     session: Option<Extension<SessionBinding>>,
     body: Option<Json<Value>>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let Extension(session) = session.ok_or_else(ApiError::not_found)?;
     let action = Action {
         caller,
@@ -182,17 +184,19 @@ async fn invoke(
         args: body.map_or_else(|| json!({}), |Json(value)| value),
         state_dir: state.instance.state_dir.clone(),
         environment: state.instance.environment,
+        repeat: None,
     };
-    execute(&state, action).await.map(Json)
+    execute(&state, action).await
 }
 
 /// Runs an authorized or refused call to its end.
-pub(crate) async fn execute(state: &AppState, action: Action) -> ApiResult<Value> {
+pub(crate) async fn execute(state: &AppState, action: Action) -> ApiResult<Response> {
     let prepared = state.db(move |db| action.prepare(db)).await?;
     match prepared {
-        Prepared::Completed(value) => Ok(value),
+        Prepared::Completed(response) => Ok(response),
         Prepared::Async(action) => tokio::task::spawn_blocking(move || action.invoke())
             .await
-            .map_err(|_| ApiError::internal())?,
+            .map_err(|_| ApiError::internal())?
+            .map(|value| Json(value).into_response()),
     }
 }

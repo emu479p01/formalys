@@ -1005,6 +1005,17 @@ pub fn restore(
                 }
                 _ => {}
             }
+            // The original author and time; an archive without them keeps those of this restore.
+            conn.execute(
+                "UPDATE FW_Attachment SET createdBy = COALESCE(?2, createdBy),
+                    createdAt = COALESCE(?3, createdAt) WHERE attachmentId = ?1",
+                params![
+                    attachment_id,
+                    attachment.get("createdBy").and_then(Value::as_str),
+                    attachment.get("createdAt").and_then(Value::as_i64)
+                ],
+            )
+            .map_err(|_| DataError::Internal)?;
         }
         conn.execute(
             "UPDATE FW_ArchiveDocument SET restoredAt = ?2 WHERE archiveId = ?1",

@@ -1,7 +1,7 @@
 {
   "info": {
-    "name": "Formalys API",
-    "description": "Requests for Formalys 1.10. Select an environment, fill in its values and run '1. Connection' first.\n\nCloudflare Access: fill in cfClientId and cfClientSecret from a Cloudflare service token that a Service Auth policy of this application allows. Leave both empty without Access.",
+    "name": "Formalys API Starter",
+    "description": "An empty starter for the Formalys API. Open the Variables tab of this collection, fill in baseUrl (without a slash at the end) and only the values you need, then run '1. Connection'.\n\nSelect 'No environment': values of an environment win over those of the collection.\n\nBehind Cloudflare Access, also fill in cfClientId and cfClientSecret from a service token that a Service Auth policy of this application allows. Leave both empty without Access.\n\nThe values stay in the collection. Remove them before you share or export it.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -175,530 +175,13 @@
                   "value": "csv",
                   "disabled": false,
                   "description": "Only csv"
-                }
-              ]
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "3. Sign in (password)",
-      "description": "For the record API. Needs an account with a password and the right to sign in with it. The session cookie is kept by Postman.",
-      "auth": {
-        "type": "noauth"
-      },
-      "item": [
-        {
-          "name": "Sign in",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "description": "Uses email, not username.",
-            "url": {
-              "raw": "{{baseUrl}}/api/login",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "login"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Current user",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "description": "The signed-in account.",
-            "url": {
-              "raw": "{{baseUrl}}/api/me",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "me"
-              ]
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Metadata",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "description": "Apps, tables, forms and views this account may see.",
-            "url": {
-              "raw": "{{baseUrl}}/api/metadata",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "metadata"
-              ]
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "4. Records (after Sign in)",
-      "description": "Run Sign in first. View tokens and AI tokens do not work here. These requests change data: use a test instance.",
-      "auth": {
-        "type": "noauth"
-      },
-      "item": [
-        {
-          "name": "List records",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "description": "Rows the account may see.",
-            "url": {
-              "raw": "{{baseUrl}}/api/data/{{table}}?limit=50&offset=0",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "data",
-                "{{table}}"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "50",
-                  "disabled": false,
-                  "description": "At most 500"
                 },
                 {
-                  "key": "offset",
-                  "value": "0",
-                  "disabled": false,
-                  "description": "Rows to skip"
-                },
-                {
-                  "key": "search",
-                  "value": "text",
-                  "disabled": true,
-                  "description": "Search"
-                },
-                {
-                  "key": "sort",
-                  "value": "name",
-                  "disabled": true,
-                  "description": "Field to sort by"
-                },
-                {
-                  "key": "filter.FIELD",
+                  "key": "param.NAME",
                   "value": "value",
                   "disabled": true,
-                  "description": "Only rows where the field has this value"
+                  "description": "Parameter of the view"
                 }
-              ]
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Create record",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "description": "Creates a record and keeps its id and version for the next requests.",
-            "url": {
-              "raw": "{{baseUrl}}/api/data/{{table}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "data",
-                "{{table}}"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"{{fieldName}}\": \"{{fieldValue}}\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
-                  "const made = pm.response.code === 201 ? pm.response.json() : null;",
-                  "if (made) { pm.environment.set('recordId', String(made.id)); pm.environment.set('sysVersion', String(made.sys_version)); }"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Get record",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "description": "Also keeps the version for Update record.",
-            "url": {
-              "raw": "{{baseUrl}}/api/data/{{table}}/{{recordId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "data",
-                "{{table}}",
-                "{{recordId}}"
-              ]
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
-                  "if (pm.response.code === 200) pm.environment.set('sysVersion', String(pm.response.json().sys_version));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Update record",
-          "request": {
-            "method": "PATCH",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "description": "sys_version is the version you read. If someone changed the record since, the answer is 409: run Get record again.",
-            "url": {
-              "raw": "{{baseUrl}}/api/data/{{table}}/{{recordId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "data",
-                "{{table}}",
-                "{{recordId}}"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"{{fieldName}}\": \"{{fieldValue}} (changed)\",\n  \"sys_version\": {{sysVersion}}\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
-                  "if (pm.response.code === 200) pm.environment.set('sysVersion', String(pm.response.json().sys_version));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Delete record",
-          "request": {
-            "method": "DELETE",
-            "header": [],
-            "description": "Deletes the record in recordId.",
-            "url": {
-              "raw": "{{baseUrl}}/api/data/{{table}}/{{recordId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "data",
-                "{{table}}",
-                "{{recordId}}"
-              ]
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Sign out",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "description": "Ends the session.",
-            "url": {
-              "raw": "{{baseUrl}}/api/logout",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "logout"
-              ]
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200 or 204', () => pm.expect(pm.response.code).to.be.oneOf([200,204]));"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "5. App designs (AI token)",
-      "description": "Create the token in your account under AI Tools with the scope inspect. It reads app designs, never records.",
-      "auth": {
-        "type": "bearer",
-        "bearer": [
-          {
-            "key": "token",
-            "value": "{{aiToken}}",
-            "type": "string"
-          }
-        ]
-      },
-      "item": [
-        {
-          "name": "Capabilities",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "description": "What this token may do.",
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/ai/capabilities",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "ai",
-                "capabilities"
-              ]
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Workspace",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "description": "Designs of the chosen apps and the workspace revision.",
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/ai/workspace",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "ai",
-                "workspace"
-              ]
-            }
-          },
-          "response": [],
-          "protocolProfileBehavior": {
-            "followRedirects": false
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Change set schema",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "description": "The format of a proposed change.",
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/ai/schemas/change-set",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "ai",
-                "schemas",
-                "change-set"
               ]
             }
           },
@@ -721,7 +204,7 @@
       ]
     },
     {
-      "name": "6. Functions (function token)",
+      "name": "3. Functions (function token)",
       "description": "Runs functions that can change records. Create the token in Settings > Function Tokens and choose the functions for it. 401 = token wrong, expired or revoked. 404 = the function does not exist or the token may not run it. 422 = a value was refused. 429 = too many calls.",
       "auth": {
         "type": "bearer",
@@ -811,9 +294,15 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "my-key-1",
+                "disabled": true,
+                "description": "Optional. Turn it on and use a new key for each piece of work. Sending the same key and body again returns the stored answer for 24 hours and does not run the function again."
               }
             ],
-            "description": "This runs the function and can change records. Set the body to what 'What a function takes' names. Do not send it again without checking: a repeated call runs again.",
+            "description": "This runs the function and can change records. Set the body to what 'What a function takes' names. Without the Idempotency-Key header a repeated call runs again.",
             "url": {
               "raw": "{{baseUrl}}/api/v1/functions/{{functionName}}",
               "host": [
@@ -828,7 +317,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"recordId\": 1\n}",
+              "raw": "{}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -847,6 +336,332 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Records (optional, password)",
+      "description": "For an account that may sign in with a password. Run Sign in first; Postman keeps the session cookie. View tokens and function tokens do not work here. These requests change data: use a test instance.",
+      "auth": {
+        "type": "noauth"
+      },
+      "item": [
+        {
+          "name": "Sign in",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Uses email, not username.",
+            "url": {
+              "raw": "{{baseUrl}}/api/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List records",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Rows the account may see.",
+            "url": {
+              "raw": "{{baseUrl}}/api/data/{{table}}?limit=50&offset=0",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "data",
+                "{{table}}"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "50",
+                  "disabled": false,
+                  "description": "At most 500"
+                },
+                {
+                  "key": "offset",
+                  "value": "0",
+                  "disabled": false,
+                  "description": "Rows to skip"
+                },
+                {
+                  "key": "search",
+                  "value": "text",
+                  "disabled": true,
+                  "description": "Search"
+                },
+                {
+                  "key": "sort",
+                  "value": "name",
+                  "disabled": true,
+                  "description": "Field to sort by"
+                },
+                {
+                  "key": "filter.FIELD",
+                  "value": "value",
+                  "disabled": true,
+                  "description": "Only rows where the field has this value"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create record",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Replace fieldName and value with the fields of your table. Keeps the id and version of the new record for the next requests.",
+            "url": {
+              "raw": "{{baseUrl}}/api/data/{{table}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "data",
+                "{{table}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fieldName\": \"value\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "const made = pm.response.code === 201 ? pm.response.json() : null;",
+                  "if (made) { pm.collectionVariables.set('recordId', String(made.id)); pm.collectionVariables.set('sysVersion', String(made.sys_version)); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get record",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Also keeps the version for Update record.",
+            "url": {
+              "raw": "{{baseUrl}}/api/data/{{table}}/{{recordId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "data",
+                "{{table}}",
+                "{{recordId}}"
+              ]
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if (pm.response.code === 200) pm.collectionVariables.set('sysVersion', String(pm.response.json().sys_version));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update record",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Run Get record or Create record first: they fill in sysVersion, the version you read. Replace fieldName and the value. If someone changed the record since, the answer is 409: run Get record again.",
+            "url": {
+              "raw": "{{baseUrl}}/api/data/{{table}}/{{recordId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "data",
+                "{{table}}",
+                "{{recordId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fieldName\": \"new value\",\n  \"sys_version\": {{sysVersion}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if (pm.response.code === 200) pm.collectionVariables.set('sysVersion', String(pm.response.json().sys_version));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete record",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "description": "Deletes the record in recordId.",
+            "url": {
+              "raw": "{{baseUrl}}/api/data/{{table}}/{{recordId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "data",
+                "{{table}}",
+                "{{recordId}}"
+              ]
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign out",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "description": "Ends the session.",
+            "url": {
+              "raw": "{{baseUrl}}/api/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "logout"
+              ]
+            }
+          },
+          "response": [],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Formalys answers 200 or 204', () => pm.expect(pm.response.code).to.be.oneOf([200,204]));"
                 ]
               }
             }
@@ -890,6 +705,80 @@
           "pm.test('Passed Cloudflare Access', () => { if (why) pm.expect.fail(why); });"
         ]
       }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "",
+      "type": "string",
+      "description": "Address of your instance, without a slash at the end"
+    },
+    {
+      "key": "cfClientId",
+      "value": "",
+      "type": "string",
+      "description": "Only behind Cloudflare Access"
+    },
+    {
+      "key": "cfClientSecret",
+      "value": "",
+      "type": "string",
+      "description": "Only behind Cloudflare Access"
+    },
+    {
+      "key": "viewToken",
+      "value": "",
+      "type": "string",
+      "description": "Settings > View Tokens"
+    },
+    {
+      "key": "viewName",
+      "value": "",
+      "type": "string",
+      "description": "Name of a view the token may read"
+    },
+    {
+      "key": "functionToken",
+      "value": "",
+      "type": "string",
+      "description": "Settings > Function Tokens"
+    },
+    {
+      "key": "functionName",
+      "value": "",
+      "type": "string",
+      "description": "Name of a function the token may run"
+    },
+    {
+      "key": "email",
+      "value": "",
+      "type": "string",
+      "description": "Records only"
+    },
+    {
+      "key": "password",
+      "value": "",
+      "type": "string",
+      "description": "Records only"
+    },
+    {
+      "key": "table",
+      "value": "",
+      "type": "string",
+      "description": "Records only: name of the table"
+    },
+    {
+      "key": "recordId",
+      "value": "",
+      "type": "string",
+      "description": "Filled in by Create record, or enter one"
+    },
+    {
+      "key": "sysVersion",
+      "value": "",
+      "type": "string",
+      "description": "Filled in by Create, Get and Update record"
     }
   ]
 }

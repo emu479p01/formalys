@@ -385,8 +385,8 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
 const TREE_OPEN_LIMIT = 30;
 
 let lastTreePlace = null;
-// Where the tree was left: without a search, and while searching.
-let treeScroll = { user: null, top: 0, searchTop: 0 };
+// Where each tree was left (one per person and application): without a search, and while searching.
+const treeScrolls = new Map();
 let treeGroupSeq = 0;
 
 /**
@@ -426,11 +426,61 @@ function restoreTreeScroll(list, top, navigated) {
   });
 }
 
-function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOnly, env, router, notify, reloadMetadata, onRefresh, onPickMobileItem }) {
+// Set while the switcher changes the page, so that the keyboard stays on it.
+let focusScopeSwitcher = false;
+
+/**
+ * Names the application the address points at and leads to the others. It only navigates: the
+ * address alone decides what the tree shows.
+ */
+function renderAppSwitcher({ apps, state, current, router }) {
+  const listed = apps.filter((a) => a.name === current || canEditApp(state, a.name));
+  if (current && !listed.some((a) => a.name === current)) listed.push({ name: current });
+  const select = el('select', {
+    className: 'select',
+    'data-testid': 'designer-app-switcher',
+    onChange: async () => {
+      const next = select.value;
+      focusScopeSwitcher = true;
+      const moved = await router.navigate(next ? `/designer/app/${encodeURIComponent(next)}` : '/designer');
+      if (moved === false) {
+        focusScopeSwitcher = false;
+        select.value = current;
+      }
+    },
+  }, [
+    el('option', { value: '', text: t('ui.designer.allApps') }),
+    ...listed.map((a) => el('option', { value: a.name, text: a.label || a.name })),
+  ]);
+  select.value = current;
+  if (focusScopeSwitcher && typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (!select.isConnected) return;
+      focusScopeSwitcher = false;
+      select.focus();
+      // On a phone the page of the application covers the tree.
+      if (document.activeElement !== select) document.querySelector('[data-testid="designer-mobile-back"]')?.focus();
+    });
+  }
+  return el('label', { className: 'tree-scope' }, [
+    el('span', { className: 'tree-scope-label', text: t('ui.designer.appSwitcher') }),
+    select,
+  ]);
+}
+
+export function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOnly, env, router, notify, reloadMetadata, onRefresh, onPickMobileItem }) {
   const q = searchQuery.trim().toLowerCase();
   const canExec = store.canChangeExecutables();
   const isOwner = Boolean(state.user?.isMasterAdmin);
   const pane = el('aside', { className: 'designer-tree-pane', 'data-testid': 'designer-tree' });
+
+  const allApps = store.apps || [];
+  // An address that names an application limits the tree and its search to that one.
+  const scope = route.params?.app || '';
+  const apps = scope ? allApps.filter((a) => a.name === scope) : allApps;
+  if (allApps.length > 0) {
+    pane.appendChild(renderAppSwitcher({ apps: allApps, state, current: scope, router }));
+  }
 
   const searchInput = el('input', {
     type: 'search',
@@ -444,9 +494,8 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
   pane.appendChild(el('div', { className: 'tree-search-wrap' }, [searchInput]));
 
   const listWrap = el('div', { className: 'tree-scroll' });
-  const apps = store.apps || [];
 
-  if (apps.length === 0) {
+  if (allApps.length === 0) {
     listWrap.appendChild(
       el('p', {
         className: 'muted-text tree-empty',
@@ -459,7 +508,9 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
 
   const userId = state.user?.id;
   const searching = Boolean(q);
-  if (treeScroll.user !== userId) treeScroll = { user: userId, top: 0, searchTop: 0 };
+  const scrollKey = `${userId}\0${scope}`;
+  if (!treeScrolls.has(scrollKey)) treeScrolls.set(scrollKey, { top: 0, searchTop: 0 });
+  const treeScroll = treeScrolls.get(scrollKey);
   if (!searching) treeScroll.searchTop = 0;
   listWrap.addEventListener('scroll', () => {
     treeScroll[searching ? 'searchTop' : 'top'] = listWrap.scrollTop;
@@ -469,7 +520,9 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
   const place = `${userId}\0${route.path}`;
   const navigated = place !== lastTreePlace;
   lastTreePlace = place;
-  const large = store.artifacts.filter((a) => a.kind !== 'app').length > TREE_OPEN_LIMIT;
+  const shownApps = new Set(apps.map((a) => a.name));
+  const large = store.artifacts
+    .filter((a) => a.kind !== 'app' && shownApps.has(a.artifact?.app)).length > TREE_OPEN_LIMIT;
   const controls = [];
   const count = (n) => el('span', { className: 'tree-count', text: String(n) });
 
@@ -501,9 +554,9 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
     matchedAny = true;
 
     const groups = menuGroupState(userId, `designer:${app.name}`);
-    if (navigated && route.params?.app === app.name && route.params?.model) {
+    if (navigated && scope === app.name) {
       const { model, kind, name } = route.params;
-      const way = model === '_' ? ['app'] : ['app', ...(name ? [`model:${model}`, `kind:${model}:${kind}`] : [])];
+      const way = !model || model === '_' ? ['app'] : ['app', ...(name ? [`model:${model}`, `kind:${model}:${kind}`] : [])];
       for (const id of way) groups.setClosed(id, false);
     }
     const appActive = route.params?.app === app.name && !route.params?.model;
@@ -692,7 +745,7 @@ function renderDesignerTree({ store, state, route, searchQuery, onSearch, readOn
   }
 
   if (!matchedAny) {
-    listWrap.appendChild(el('p', { className: 'muted-text tree-empty', text: t('ui.designer.treeNoMatch') }));
+    listWrap.appendChild(el('p', { className: 'muted-text tree-empty', text: t(apps.length ? 'ui.designer.treeNoMatch' : 'ui.designer.notFound') }));
   }
 
   const all = (testId, key, open) => {
