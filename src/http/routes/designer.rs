@@ -298,7 +298,7 @@ fn audit_designer(
     )
 }
 
-struct DesignerRead {
+pub(super) struct DesignerRead {
     owner: bool,
     customize: HashSet<String>,
     references: HashSet<String>,
@@ -1286,13 +1286,19 @@ async fn validate_change_set(
     state
         .beside(
             move |db| {
-                require_designer_with(&db_state, db, &who, change_of(None))?;
-                let workspace = meta::read_workspace(db)?;
-                let mut checks = ScriptChecks::unlocked(&db_state.instance.state_dir);
-                draft_preview(&db_state, db, &who, body, workspace, None, &mut checks)
+                let mut seen = Seen::default();
+                let drafted = (|| {
+                    require_designer_with(&db_state, db, &who, change_of(None))?;
+                    let workspace = meta::read_workspace(db)?;
+                    seen = saw(&db_state, db, &who, workspace.stamp)?;
+                    let mut checks = ScriptChecks::unlocked(&db_state.instance.state_dir);
+                    draft_preview(&db_state, db, &who, body, workspace, None, &mut checks)
+                })();
+                Ok((seen, drafted))
             },
-            move |db, drafted| {
+            move |db, (seen, drafted)| {
                 let session = session.as_ref().map(|value| &value.0);
+                let drafted = settle(&keep_state, db, &caller, session, seen, drafted)?;
                 let (status, value, _) = keep_preview(&keep_state, db, &caller, session, drafted)?;
                 Ok((status, value))
             },
@@ -1401,6 +1407,64 @@ pub(super) fn draft_preview(
         package,
         read,
     })
+}
+
+/// What the unlocked step of a request read, for the short step that ends it.
+#[derive(Default)]
+pub(super) struct Seen {
+    stamp: Option<i64>,
+    /// The apps a limited reader could see; the owner sees all.
+    read: Option<DesignerRead>,
+}
+
+pub(super) fn saw(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    stamp: i64,
+) -> ApiResult<Seen> {
+    let read = if caller.is_owner {
+        None
+    } else {
+        let registry = load_registry(state, db, caller)?;
+        Some(caller_scope(state, db, caller, &registry))
+    };
+    Ok(Seen {
+        stamp: Some(stamp),
+        read,
+    })
+}
+
+/// An error of the unlocked step is told only after the session, the account,
+/// the rights and the workspace were read again, under the database lock.
+pub(super) fn settle<T>(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    session: Option<&SessionBinding>,
+    seen: Seen,
+    result: ApiResult<T>,
+) -> ApiResult<T> {
+    let error = match result {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    signed_in_now(db, caller, session)?;
+    let Some(stamp) = seen.stamp else {
+        return Err(error);
+    };
+    if meta::workspace_stamp(db)? != stamp {
+        return Err(stale_preview());
+    }
+    if let Some(read) = seen.read {
+        require_designer_read(state, db, caller)?;
+        let registry = load_registry(state, db, caller)?;
+        let now = caller_scope(state, db, caller, &registry);
+        if now.customize != read.customize || now.references != read.references {
+            return Err(refusal(db, caller, None));
+        }
+    }
+    Err(error)
 }
 
 /// The short end of a preview, under the database lock: the person is still
@@ -1627,9 +1691,14 @@ async fn apply_change_set(
     let commit_state = state.clone();
     state
         .beside(
-            move |db| confirm_beside(&db_state, db, &who, body),
-            move |db, confirmed| {
+            move |db| {
+                let mut seen = Seen::default();
+                let confirmed = confirm_beside(&db_state, db, &who, body, &mut seen);
+                Ok((seen, confirmed))
+            },
+            move |db, (seen, confirmed)| {
                 let session = session.as_ref().map(|value| &value.0);
+                let confirmed = settle(&commit_state, db, &caller, session, seen, confirmed)?;
                 commit_confirmed(&commit_state, db, &caller, session, confirmed)
             },
         )
@@ -1642,6 +1711,7 @@ fn confirm_beside(
     db: &mut Connection,
     caller: &Caller,
     body: ApplyBody,
+    seen: &mut Seen,
 ) -> ApiResult<Confirmed> {
     if body.confirmation != Some(true) {
         return Err(ApiError::invalid(
@@ -1672,6 +1742,7 @@ fn confirm_beside(
     let package = store(db_state).package_origin(&preview_id, caller.account_id);
     let change = change_of(package.as_ref());
     let workspace = meta::read_workspace(db)?;
+    *seen = saw(db_state, db, caller, workspace.stamp)?;
     let stored = &workspace.artifacts;
     let registry = load_registry(db_state, db, caller)?;
     let mut checks = ScriptChecks::unlocked(&db_state.instance.state_dir);

@@ -1,6 +1,7 @@
 //! Metadata package export/import and vendor licence administration.
 use super::designer::{
-    Drafted, draft_preview, keep_preview, load_registry, may_change, refusal, signed_in_now, store,
+    Drafted, Seen, draft_preview, keep_preview, load_registry, may_change, refusal, saw, settle,
+    signed_in_now, store,
 };
 use crate::access::DesignChange;
 use crate::auth::recheck::{Need, write_tx};
@@ -459,6 +460,8 @@ async fn import_preview(
     state
         .beside(move |db| {
             let caller = who;
+            let mut seen = Seen::default();
+            let uploaded = (|| {
             if !caller.is_owner
                 && !crate::access::has_any_customize(db, caller.account_id, false)
             {
@@ -499,6 +502,7 @@ async fn import_preview(
             }
             // One reading of the workspace for the merge and the preview.
             let workspace = meta::read_workspace(db)?;
+            seen = saw(&db_state, db, &caller, workspace.stamp)?;
             let stored = &workspace.artifacts;
             let scope_type = pkg
                 .pointer("/scope/type")
@@ -652,8 +656,12 @@ async fn import_preview(
                 replaced: pkg.pointer("/scope/models").cloned(),
                 scope_type: scope_type.to_string(),
             })
-        }, move |db, drafted| {
+            })();
+            Ok((seen, uploaded))
+        }, move |db, (seen, uploaded)| {
             let db_state = keep_state;
+            let session = session.as_ref().map(|value| &value.0);
+            let drafted = settle(&db_state, db, &caller, session, seen, uploaded)?;
             let Uploaded {
                 drafted,
                 origin,
@@ -662,7 +670,6 @@ async fn import_preview(
                 scope_type,
             } = drafted;
             let app = origin.app.as_str();
-            let session = session.as_ref().map(|value| &value.0);
             signed_in_now(db, &caller, session)?;
             require_package(&db_state, db, &caller, app)?;
             let (status, Json(mut value), stored) =

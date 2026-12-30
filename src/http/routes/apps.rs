@@ -226,7 +226,8 @@ async fn remove(
     let runs = crate::ai::chat::runs::store_for(&state.instance.state_dir);
     let db_state = state.clone();
     let (name, confirmation) = (app.clone(), body.confirmation);
-    state
+    // The workspace in which the typed name was accepted: only it is removed from.
+    let accepted = state
         .db(move |db| {
             check_app(&db_state, db, &name)?;
             if confirmation != name {
@@ -235,7 +236,7 @@ async fn remove(
                     format!("Type '{name}' to confirm permanent removal"),
                 ));
             }
-            Ok(())
+            Ok(meta::workspace_stamp(db)?)
         })
         .await?;
     if !recent_backup(&body.backup) {
@@ -261,16 +262,23 @@ async fn remove(
     let answer = state
         .beside(
             move |db| {
-                let ready = prepare_removal(&db_state, db, &who, &name)?;
+                let ready = prepare_removal(&db_state, db, &who, &name, accepted);
                 Ok((gate, ready))
             },
             move |db, (gate, ready)| {
                 let _gate = gate;
+                let session = session.as_ref().map(|session| &session.0);
+                let ready = match ready {
+                    Ok(ready) => ready,
+                    Err(error) => {
+                        return Err(unprepared(db, &caller, session, accepted, error));
+                    }
+                };
                 remove_now(
                     &commit_state,
                     db,
                     &caller,
-                    session.as_ref().map(|session| &session.0),
+                    session,
                     &app,
                     ready,
                     &body.backup,
@@ -310,9 +318,14 @@ fn prepare_removal(
     db: &Connection,
     caller: &Caller,
     app: &str,
+    accepted: i64,
 ) -> ApiResult<Ready> {
-    check_app(state, db, app)?;
+    auth::recheck::seam::run(&state.instance.state_dir, "app_remove_prepare", db);
     let workspace = meta::read_workspace(db)?;
+    if workspace.stamp != accepted {
+        return Err(stale());
+    }
+    check_app(state, db, app)?;
     let change = change_of(&workspace.artifacts, app);
     // Metadata that would not load can never be committed.
     if !change.preview.valid || !change.preview.registry_errors.is_empty() {
@@ -338,6 +351,26 @@ fn prepare_removal(
         .prepare_apply(workspace, &applied, &mut checks)
         .map_err(|error| removal_refused(caller, error))?;
     Ok(Ready { change, prepared })
+}
+
+/// Why the preparation failed, told under the database lock after the session,
+/// the rights and the workspace were read again.
+fn unprepared(
+    db: &Connection,
+    caller: &Caller,
+    session: Option<&SessionBinding>,
+    accepted: i64,
+    error: ApiError,
+) -> ApiError {
+    if let Err(lost) = super::designer::signed_in_now(db, caller, session) {
+        denied(db, caller.account_id);
+        return lost;
+    }
+    match meta::workspace_stamp(db) {
+        Ok(stamp) if stamp == accepted => error,
+        Ok(_) => stale(),
+        Err(failed) => failed.into(),
+    }
 }
 
 /// One IMMEDIATE transaction: the right and the blockers are read inside it, and

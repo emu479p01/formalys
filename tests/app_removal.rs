@@ -1750,3 +1750,52 @@ async fn a_removal_that_cannot_be_checked_says_so_and_removes_nothing() {
     nothing_removed(&w, &reply, 503, "script_check_unavailable");
     w.backup().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_replaced_while_its_backup_is_checked_is_not_removed() {
+    let (w, second, set) = held_removal("removal-replaced").await;
+    formalys::auth::recheck::seam::set(w.dir.path(), |point, db| {
+        if point == "app_remove_prepare" {
+            db.execute_batch(
+                "UPDATE FW_Artifact SET json=json_set(json, '$.label', 'another')
+                     WHERE kind='app' AND name='shop';
+                 UPDATE FW_Revision SET revision=revision+1;",
+            )
+            .unwrap();
+        }
+    });
+    let reply = w.remove("shop", &set, &second).await;
+    nothing_removed(&w, &reply, 409, "stale_revision");
+}
+
+/// Starts a removal whose check will refuse, and returns while it is held.
+async fn refusing_removal(label: &str) -> (World, Held, tokio::task::JoinHandle<Reply>) {
+    let (w, second, set) = held_removal(label).await;
+    w.sql("UPDATE FW_Artifact SET json=json_set(json, '$.code', 'const = ;') WHERE name='SALES_Rules'");
+    let (held, removal) = start_removal(&w, &second, &set).await;
+    (w, held, removal)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_lost_during_a_check_that_refuses_hides_the_script_details() {
+    let (w, held, removal) = refusing_removal("removal-refused-right").await;
+    w.sql("DELETE FROM FW_InstanceAdmin WHERE account_id=2");
+    held.release.send(()).unwrap();
+    let reply = removal.await.unwrap();
+    nothing_removed(&w, &reply, 403, "forbidden");
+    assert!(
+        !reply.json().to_string().contains("SALES"),
+        "{}",
+        reply.json()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_change_during_a_check_that_refuses_is_stale() {
+    let (w, held, removal) = refusing_removal("removal-refused-stale").await;
+    // Nothing can be published while the code is broken: move the revision as a publication does.
+    w.sql("UPDATE FW_Revision SET revision = revision + 1");
+    held.release.send(()).unwrap();
+    let reply = removal.await.unwrap();
+    nothing_removed(&w, &reply, 409, "stale_revision");
+}
