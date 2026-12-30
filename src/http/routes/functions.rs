@@ -37,12 +37,11 @@ pub fn router() -> Router<AppState> {
 }
 
 fn too_many(seconds: u64) -> Response {
-    let mut response = ApiError::new(
-        StatusCode::TOO_MANY_REQUESTS,
-        "rate_limit",
-        "Try again later",
-    )
-    .into_response();
+    refused("rate_limit", "Try again later", seconds)
+}
+
+fn refused(code: &'static str, message: &'static str, seconds: u64) -> Response {
+    let mut response = ApiError::new(StatusCode::TOO_MANY_REQUESTS, code, message).into_response();
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, seconds.into());
@@ -175,7 +174,14 @@ async fn run(
     };
     let running = match state.function_calls.start(live.id) {
         Ok(running) => running,
-        Err(seconds) => return Ok(too_many(seconds)),
+        Err(token::Refusal::OwnLimit(seconds)) => return Ok(too_many(seconds)),
+        Err(token::Refusal::Busy) => {
+            return Ok(refused(
+                "busy",
+                "The server is busy with other calls. Try again later",
+                token::BUSY_RETRY_SECONDS,
+            ));
+        }
     };
     let args = match body {
         Ok(body) => body.map_or_else(|| json!({}), |Json(value)| value),

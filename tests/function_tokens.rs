@@ -517,3 +517,32 @@ async fn expired_tokens_do_not_count_toward_the_limit() {
     let full = s.create(&["SALES_Add"], 1).await;
     assert_eq!(full.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_is_told_busy_while_two_others_are_running() {
+    let s = site("fn-token-busy").await;
+    let mut slow = function(
+        "SALES_Slow",
+        "const end = Date.now() + 1500; while (Date.now() < end) {}",
+    );
+    slow["executionMode"] = json!("async");
+    publish(&s.app, &s.owner, slow).await;
+    // The maker's own account, which may run every function.
+    let (_, first) = s.token(&["SALES_Slow"], 1).await;
+    let (_, second) = s.token(&["SALES_Slow"], 1).await;
+    let (_, third) = s.token(&["SALES_Add"], 1).await;
+    let (one, two, refused) = tokio::join!(
+        s.run(&first, "SALES_Slow"),
+        s.run(&second, "SALES_Slow"),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            s.run(&third, "SALES_Add").await
+        }
+    );
+    assert_eq!(one.status, StatusCode::OK, "{}", one.json());
+    assert_eq!(two.status, StatusCode::OK, "{}", two.json());
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.json()["code"], "busy");
+    assert_eq!(refused.headers[header::RETRY_AFTER], "5");
+    assert_eq!(s.run(&third, "SALES_Add").await.status, StatusCode::OK);
+}

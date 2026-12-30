@@ -20,6 +20,13 @@ import { buildListParams, filterOperatorsForField, listColumns, readSavedQuery, 
 import { openImportDialog, triggerExport, isPart2FeatureBuilt } from './part2.js';
 import { RECORD_SAVED_EVENT } from './aiAssistant.js';
 
+// A message for the list page that is opened next: it shows it once, and it is kept
+// nowhere else, so it cannot come back after a reload or another sign-in.
+let listNotice = null;
+export function leaveListNotice(nodes) {
+  listNotice = nodes;
+}
+
 export function mountListPage(container, context) {
   const { route, state, router, notify } = context;
   const appName = route.params.app;
@@ -90,6 +97,8 @@ export function mountListPage(container, context) {
   }
 
   const pageTitle = form.label || form.name;
+  const noticeHost = el('div', { className: 'form-stack' }, listNotice);
+  listNotice = null;
   const statusHost = el('div');
   const selectionBar = el('div', { className: 'selection-bar', hidden: true, 'data-testid': 'list-selection-bar' });
   const chipHost = el('div');
@@ -884,6 +893,7 @@ export function mountListPage(container, context) {
     }
   });
 
+  root.appendChild(noticeHost);
   root.appendChild(statusHost);
   root.appendChild(selectionBar);
   root.appendChild(chipHost);

@@ -218,7 +218,8 @@ pub(crate) fn create(
     }
     let expires = expiry(&tx, request.expires_at.as_deref())?;
     let live: i64 = tx.query_row(
-        "SELECT count(*) FROM FW_ViewToken WHERE revokedAt IS NULL",
+        "SELECT count(*) FROM FW_ViewToken
+         WHERE revokedAt IS NULL AND (expiresAt IS NULL OR expiresAt > unixepoch())",
         [],
         |row| row.get(0),
     )?;

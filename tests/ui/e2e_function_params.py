@@ -36,7 +36,7 @@ def publish(page):
         {"kind": "app", "name": "sales", "label": "Sales", "models": [{"name": "core", "layer": "DEV"}]},
     ])
     record = {"recordTable": "SALES_Request"}
-    button = lambda name, label: {"id": f"act_{name}", "label": label, "type": "function", "action": name}
+    button = lambda name, label, **extra: {"id": f"act_{name}", "label": label, "type": "function", "action": name, **extra}
     apply_artifacts(page, "Requests", [
         {**BASE, "kind": "enum", "name": "SALES_Kind", "values": [
             {"name": "Small", "value": 1, "label": "Small"}, {"name": "Large", "value": 2, "label": "Large"}]},
@@ -65,6 +65,12 @@ def publish(page):
                  ], **record),
         function("SALES_Refuse", "Refuse", "class ValidationError extends Error {} throw new ValidationError('Not allowed now');",
                  parameters=[{"name": "note", "label": "Note", "type": "string"}], **record),
+        function("SALES_Quiet", "Quiet", "return { ok: true, reference: 'DEMO-001' };", **record),
+        function("SALES_Loud", "Loud", "return { ok: true, reference: 'DEMO-001' };", **record),
+        function("SALES_Silent", "Silent", "const unused = 1;", **record),
+        function("SALES_Remove", "Remove request",
+                 "const r = ctx.find('SALES_Request', args.recordId); r.delete();"
+                 " return { ok: true, reference: 'DEMO-001' };", **record),
         function("SALES_Find", "Find requests",
                  "return ctx.selectQuery(args.query).orderBy('id').toArray().map((r) => r.get('title'));",
                  query={"table": "SALES_Request", "filters": [
@@ -77,7 +83,11 @@ def publish(page):
          "parameters": [{"field": "id", "label": "Request id", "operator": "eq", "required": True}]},
         {**BASE, "kind": "form", "name": "SALES_RequestForm", "label": "Requests", "table": "SALES_Request",
          "actions": [
-             button("SALES_Submit", "Submit"), button("SALES_Decide", "Decide"), button("SALES_Refuse", "Refuse"),
+             button("SALES_Submit", "Submit"), button("SALES_Decide", "Decide"),
+             button("SALES_Refuse", "Refuse", resultDisplay="hidden"),
+             button("SALES_Quiet", "Quiet", resultDisplay="hidden"),
+             button("SALES_Loud", "Loud", resultDisplay="expanded"),
+             button("SALES_Silent", "Silent"), button("SALES_Remove", "Remove"),
              {"id": "act_report", "label": "Print", "type": "report", "target": "SALES_RequestReport"}]},
     ])
 
@@ -121,6 +131,29 @@ def main():
             assert "Submitted" in page.get_by_test_id("action-result").text_content()
             assert page.evaluate("document.activeElement?.dataset.testid") == "form-action-SALES_Submit"
             shot(page, "form-after-run-en")
+
+            # The value is closed; the keyboard opens and closes it without another run.
+            details = page.get_by_test_id("action-result")
+            value = details.locator("pre")
+            done = page.get_by_text("Action completed.")
+            assert done.is_visible() and value.is_hidden()
+            before = len(posts)
+            summary = details.locator("summary")
+            assert summary.inner_text() == "View details"
+            summary.press("Enter")
+            assert value.is_visible()
+            shot(page, "form-result-open-en")
+            summary.press("Space")
+            assert value.is_hidden() and len(posts) == before
+
+            # Hidden shows only the message, expanded is open, nothing returned has no panel.
+            for name, panels in (("SALES_Quiet", 0), ("SALES_Silent", 0), ("SALES_Loud", 1)):
+                open_record(1)
+                button(name).click()
+                run.click()
+                done.wait_for()
+                assert details.count() == panels, name
+            assert value.is_visible()
 
             # Escape closes and returns the focus to the button.
             button("SALES_Submit").press("Enter")
@@ -272,6 +305,8 @@ def main():
                 assert api_json(page, "PATCH", "/api/me/locale", {"locale": locale})["status"] == 200
                 page.goto(f"{origin}/action/SALES_Find", wait_until="networkidle")
                 page.get_by_test_id("query-locked").wait_for()
+                page.get_by_test_id("action-run-btn").click()
+                details.locator("summary").click()
                 check_no_hscroll(page, f"query page {locale}")
                 shot(page, f"page-query-390-{locale}")
                 open_record(1)
@@ -283,6 +318,33 @@ def main():
                 shot(page, f"dialog-390-{locale}")
                 page.keyboard.press("Escape")
             assert api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})["status"] == 200
+
+            # A function that removes the open record: the list says so, once.
+            for width, height in ((390, 844), (1280, 900)):
+                page.set_viewport_size({"width": width, "height": height})
+                made = api_json(page, "POST", "/api/data/SALES_Request", {"title": f"Gone {width}"})
+                assert made["status"] == 201, made
+                open_record(made["json"]["id"])
+                button("SALES_Loud").click()
+                run.click()
+                details.wait_for()
+                check_no_hscroll(page, f"form result {width}")
+                shot(page, f"form-result-{width}")
+                button("SALES_Remove").click()
+                run.click()
+                page.get_by_test_id("view-work-list").get_by_text("Action completed.").wait_for()
+                assert dialog.count() == 0 and details.count() == 1 and value.is_hidden()
+                details.locator("summary").click()
+                assert "DEMO-001" in value.inner_text()
+                check_no_hscroll(page, f"list notice {width}")
+                shot(page, f"list-after-delete-{width}")
+            page.reload(wait_until="networkidle")
+            page.get_by_test_id("view-work-list").wait_for()
+            assert done.count() == 0 and details.count() == 0
+            open_record(1)
+            page.get_by_role("link", name="Back").click()
+            page.get_by_test_id("view-work-list").wait_for()
+            assert done.count() == 0 and details.count() == 0
 
             # Designer: the definition is shown, edited and still there after a reload.
             page.set_viewport_size({"width": 1280, "height": 900})
@@ -299,6 +361,23 @@ def main():
             stored = fetch_snapshot_artifact(page, "function", "SALES_Decide")
             assert stored["parameters"][-1] == {"name": "comment", "type": "string", "label": "Comment"}, stored
             assert stored["parameters"][0]["help"] == "Why" and stored["recordTable"] == "SALES_Request", stored
+            open_existing_artifact(page, origin, "sales", "core", "form", "SALES_RequestForm")
+            shown = page.get_by_test_id("form-action-result-0")
+            assert shown.input_value() == "expandable"
+            assert page.get_by_test_id("form-action-result-4").input_value() == "expanded"
+            shown.select_option("hidden")
+            page.get_by_test_id("form-action-result-4").select_option("expandable")
+            shown.scroll_into_view_if_needed()
+            shot(page, "designer-result-display")
+            page.set_viewport_size({"width": 390, "height": 844})
+            shown.scroll_into_view_if_needed()
+            check_no_hscroll(page, "designer form actions 390")
+            shot(page, "designer-result-display-390")
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.get_by_test_id("btn-validate-save").click()
+            confirm_change_modal(page)
+            actions = fetch_snapshot_artifact(page, "form", "SALES_RequestForm")["actions"]
+            assert actions[0]["resultDisplay"] == "hidden" and "resultDisplay" not in actions[4], actions
             open_existing_artifact(page, origin, "sales", "core", "function", "SALES_Find")
             assert page.get_by_test_id("function-query-table").input_value() == "SALES_Request"
             assert page.get_by_test_id("fn-filter-locked-0").is_checked()

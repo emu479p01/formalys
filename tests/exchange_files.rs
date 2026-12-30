@@ -260,6 +260,36 @@ async fn files_notes_and_links_round_trip_with_the_parent_grant() {
             .iter()
             .any(|item| item["kind"] == "file" && item["sha256"].as_str().unwrap().len() == 64)
     );
+    // Each entry carries the author's current display name, if there is such an account.
+    let author = list["items"][0]["createdBy"].as_str().unwrap().to_string();
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    db.execute(
+        "UPDATE FW_Account SET display_name='Alex Morgan' WHERE email=?1",
+        [&author],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE FW_Attachment SET createdBy='gone@example.test' WHERE kind='url'",
+        [],
+    )
+    .unwrap();
+    let (_, named) = send(
+        &h.app,
+        "GET",
+        "/api/attachments/SALES_Customer/1",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    for item in named["items"].as_array().unwrap() {
+        let expected = if item["kind"] == "url" {
+            Value::Null
+        } else {
+            json!("Alex Morgan")
+        };
+        assert_eq!(item["createdByName"], expected, "{item}");
+    }
 
     let (status, headers, bytes) = raw(
         &h.app,
