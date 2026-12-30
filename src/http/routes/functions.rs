@@ -193,12 +193,11 @@ async fn run(
         SignIn::Wait(seconds) => return Ok(too_many(seconds)),
         SignIn::Refused => return Err(ApiError::unauthenticated()),
     };
-    let key = idempotency::key(&headers);
+    let key = idempotency::key(&headers)?;
     let running = match state.function_calls.start(live.id) {
         Ok(running) => Some(running),
         Err(refusal) => {
-            let asked = key.as_ref().ok().copied().flatten();
-            if !stored_for(&state, live.id, &name, asked).await? {
+            if !stored_for(&state, live.id, &name, key).await? {
                 return Ok(match refusal {
                     token::Refusal::OwnLimit(seconds) => too_many(seconds),
                     token::Refusal::Busy => refused(
@@ -211,7 +210,6 @@ async fn run(
             None
         }
     };
-    let key = key?;
     let args = match body {
         Ok(body) => body.map_or_else(|| json!({}), |Json(value)| value),
         Err(rejection) => return Ok(rejection.into_response()),

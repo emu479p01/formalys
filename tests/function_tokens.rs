@@ -531,14 +531,18 @@ async fn a_token_is_told_busy_while_two_others_are_running() {
     let (_, first) = s.token(&["SALES_Slow"], 1).await;
     let (_, second) = s.token(&["SALES_Slow"], 1).await;
     let (_, third) = s.token(&["SALES_Add"], 1).await;
-    let (one, two, refused) = tokio::join!(
+    let (one, two, (refused, bad_key)) = tokio::join!(
         s.run(&first, "SALES_Slow"),
         s.run(&second, "SALES_Slow"),
         async {
             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            s.run(&third, "SALES_Add").await
+            (
+                s.run(&third, "SALES_Add").await,
+                s.keyed(&third, "SALES_Add", "two words", "{}").await,
+            )
         }
     );
+    assert_eq!(bad_key.status, StatusCode::BAD_REQUEST);
     assert_eq!(one.status, StatusCode::OK, "{}", one.json());
     assert_eq!(two.status, StatusCode::OK, "{}", two.json());
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
@@ -804,6 +808,10 @@ async fn an_async_call_stores_its_failure_and_is_not_run_again() {
             .unwrap()
             .contains("Check the outcome")
     );
+    // Nobody knows how that call ended, so the key does not run after a day either.
+    s.sql("UPDATE FW_FunctionCall SET createdAt=unixepoch()-86401");
+    let later = s.keyed(&secret, "SALES_Parts", "k", "{}").await;
+    assert_eq!(later.json()["code"], "key_in_progress");
     assert_eq!(s.customers(), 1);
 }
 

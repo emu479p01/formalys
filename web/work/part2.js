@@ -124,9 +124,11 @@ function formatBytes(bytes) {
 
 /** Who added the entry and when, in the reader's locale and time zone. */
 function attachmentByline(item) {
+  const at = new Date(item.createdAt * 1000);
   return t('ui.work.part2.attachmentAddedBy', {
     name: item.createdByName || item.createdBy || t('ui.work.part2.attachmentUnknownAuthor'),
-    at: formatDateLocale(new Date(item.createdAt * 1000).toISOString(), getLocale(), true),
+    // A restored entry may carry a time that is no date.
+    at: Number.isNaN(at.getTime()) ? '-' : formatDateLocale(at.toISOString(), getLocale(), true),
   });
 }
 

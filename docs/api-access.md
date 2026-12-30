@@ -87,12 +87,12 @@ curl -sS https://forms.example.com/api/v1/functions/SALES_Reject \
 ```
 
 - The key is 1 to 200 visible ASCII characters, without spaces. It counts for one token and one function.
-- For 24 hours, the same key with the same arguments gets the stored status and body, with the header `Idempotent-Replayed: true`. The function does not run. The order of the keys in the JSON does not matter. After 24 hours the key is forgotten and runs again.
-- The token and the right to run the function are checked before a stored answer is returned, and the call counts against the limits.
+- For 24 hours, the same key with the same arguments gets the stored status and body, with the header `Idempotent-Replayed: true`. The function does not run. The order of the keys in the JSON does not matter. After 24 hours the key is forgotten and runs again. A key whose call has no known end is not forgotten.
+- The token and the right to run the function are checked before a stored answer is returned, and the call counts against the limits. The answer itself is the one of the first call, also when the rights of the account to some records have changed since.
 - **Transactional function:** the answer is stored together with the work. A call that fails stores nothing, so the key can be used again.
 - **Async function:** the key is marked before the function starts, and the answer is stored when it ends, also when it failed, since parts may be saved. While it runs, or when the server stopped in between, the same key gets `409` with `key_in_progress`. A call that was refused before the function started stores nothing.
 - A stored answer holds up to 256 KiB. A larger one reaches the first caller, and a repeat gets `409` with `answer_not_stored`.
-- Formalys keeps hashes of the key and of the arguments, never the values. The stored answer is kept in the database, and so also in a backup made during that time.
+- Formalys keeps hashes of the key and of the arguments, never the values. The stored answer is kept in the database, and so also in a backup made during that time. Do not let a function return secrets it was given.
 
 Without the header, Formalys does not recognise a repeated call.
 

@@ -81,10 +81,11 @@ pub(crate) fn args_hash(args: &Value) -> [u8; 32] {
     hash(&text)
 }
 
-/// Removes the rows older than a day.
+/// Removes the answers older than a day. A marker without an answer stays: nobody
+/// knows how that call ended, so its key must never run again.
 pub(crate) fn expire(db: &Connection) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM FW_FunctionCall WHERE createdAt <= unixepoch() - ?1",
+        "DELETE FROM FW_FunctionCall WHERE createdAt <= unixepoch() - ?1 AND status IS NOT NULL",
         [KEPT_SECONDS],
     )?;
     Ok(())

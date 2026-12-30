@@ -458,6 +458,8 @@ function renderAppSwitcher({ apps, state, current, router }) {
       if (!select.isConnected) return;
       focusScopeSwitcher = false;
       select.focus();
+      // On a phone the page of the application covers the tree.
+      if (document.activeElement !== select) document.querySelector('[data-testid="designer-mobile-back"]')?.focus();
     });
   }
   return el('label', { className: 'tree-scope' }, [

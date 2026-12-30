@@ -187,7 +187,7 @@ function buildRolePicker({ roles, stale, selected, onChange }) {
         el('button', {
           type: 'button',
           className: 'role-chip-remove',
-          'aria-label': t('ui.settings.users.removeRole', { role: role.label }),
+          'aria-label': t('ui.settings.users.removeRole', { role: role.label === role.name ? role.name : `${role.label} (${role.name})` }),
           'data-testid': `user-role-remove-${role.name}`,
           text: '×',
           onClick: () => {
