@@ -42,7 +42,7 @@ Measured on a server with 4 cores:
 | 100 MiB | 8 s | 398 MiB |
 
 - **Saves** in an instance with 95 MiB of scripts took under 0.1 s with a ready worker. Without one, right after a start or a publication or when many people save at once, a save waits for the load.
-- **Memory:** plan for up to six workers at once. With 100 MiB of scripts that is about 2.4 GiB.
+- **Memory:** plan for up to seven workers at once: three for functions, one for events, one for the check of a preview and two kept ready. With 100 MiB of scripts that is about 2.8 GiB. Right after a publication it can briefly be more.
 - **Importing** a package of about 48 MiB into an instance that already held as much took about two minutes for the preview and one for the confirmation, and other saves waited during most of that. Import large packages at a quiet time, and in smaller parts behind a proxy that ends long requests.
 
 Put business code into functions where you can, and keep scripts small.

@@ -65,7 +65,8 @@ A function with a query also takes `{"query": {"filters": [{"field": "status", "
 | `422` | A value was refused, or the function refused the work. `error` says why. A transactional function saved nothing; an async function keeps the transactions it had finished |
 | `429` | Too many calls. Wait for the seconds in `Retry-After` |
 
-- **Limits:** one call at a time and 120 calls a minute for each token.
+- **Limits:** one call at a time and 120 calls a minute for each token, and two calls at a time for all tokens of the instance together.
+- **`429`:** the code `rate_limit` means that this token is over its own limit. `busy` means that calls of other tokens are using both places. Wait for `Retry-After` in both cases. An async function may keep its place for about a minute.
 - **Sending again:** a call without an answer may still have run. Formalys does not recognise a repeated call, so let the function look for an outside reference number before it creates a record.
 - **Not possible:** functions that take images.
 
@@ -130,17 +131,22 @@ Asking again with the same credentials does not help in any of these cases.
 
 ## Try it with Postman
 
-Import both files into Postman:
+Import [Formalys API Starter](postman/formalys-api-starter.postman_collection.json) into Postman. It is one file with empty variables, and it needs no environment.
 
-- [Collection](postman/formalys-api.postman_collection.json): views, sign-in, records and app designs
-- [Environment](postman/formalys-example.postman_environment.json): the address and the credentials, all empty
-
-1. Select the environment and set `baseUrl` to the address of your instance, without a slash at the end.
+1. Open the **Variables** tab of the collection and set `baseUrl` to the address of your instance, without a slash at the end.
 2. Behind Cloudflare Access, set `cfClientId` and `cfClientSecret`. Leave both empty without it.
 3. Run **1. Connection** first. It needs no Formalys credential. If Access stops the request, the test result says why.
-4. Set `viewToken` and `viewName` and run **2. Views**.
+4. Fill in the values for the part you need:
 
-The record requests sign in with an email and a password, not with a token. They create, change and delete a real record, so run them on a test instance. Do not share an environment that holds your credentials.
+| Folder | Variables | Changes data |
+|---|---|---|
+| **2. Views** | `viewToken`, `viewName` | No |
+| **3. Functions** | `functionToken`, `functionName` | **Run a function** runs the real function |
+| **4. Records** (optional) | `email`, `password`, `table` | Creates, changes and deletes a real record |
+
+Use a test instance for folders 3 and 4, and do not run the whole collection at once on a live one. The records folder signs in with an email and a password, not with a token.
+
+The values are saved in the collection. Remove them before you share or export it.
 
 ## Store, replace and end credentials
 
