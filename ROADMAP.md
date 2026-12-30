@@ -4,6 +4,7 @@ What is planned after 1.11. The order can change and there are no fixed dates. R
 
 | Version | Theme |
 |---|---|
+| 1.12 | Import large packages and remove apps without making other people wait |
 | [Later](#later) | Not assigned to a version |
 
 ## Later
