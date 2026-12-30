@@ -257,27 +257,26 @@ async fn remove(
     // The script check of what remains takes seconds: it runs before the lock.
     let db_state = state.clone();
     let (who, name) = (caller.clone(), app.clone());
-    let (gate, ready) = state
-        .beside(move |db| {
-            let ready = prepare_removal(&db_state, db, &who, &name);
-            Ok((gate, ready))
-        })
-        .await?;
-    let ready = ready?;
-    let db_state = state.clone();
+    let commit_state = state.clone();
     let answer = state
-        .db(move |db| {
-            let _gate = gate;
-            remove_now(
-                &db_state,
-                db,
-                &caller,
-                session.as_ref().map(|session| &session.0),
-                &app,
-                ready,
-                &body.backup,
-            )
-        })
+        .beside(
+            move |db| {
+                let ready = prepare_removal(&db_state, db, &who, &name)?;
+                Ok((gate, ready))
+            },
+            move |db, (gate, ready)| {
+                let _gate = gate;
+                remove_now(
+                    &commit_state,
+                    db,
+                    &caller,
+                    session.as_ref().map(|session| &session.0),
+                    &app,
+                    ready,
+                    &body.backup,
+                )
+            },
+        )
         .await?;
     runs.recheck(None);
     Ok(Json(answer))

@@ -52,6 +52,10 @@ impl ScriptChecks {
         if let Some(_dir) = &self.inline {
             #[cfg(feature = "js-test-seam")]
             super::test_seam::during_check(_dir);
+            #[cfg(feature = "js-test-seam")]
+            if super::test_seam::has_no_worker(_dir) {
+                return Some(Err(PublicationError::Unavailable));
+            }
             return Some(validate_publication(&meta::preview_registry(artifacts).0));
         }
         let key = meta::metadata_revision(artifacts);

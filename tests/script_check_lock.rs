@@ -12,6 +12,9 @@ use axum::http::StatusCode;
 use held::Held;
 use js::*;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn rules(code: &str) -> Value {
@@ -392,10 +395,46 @@ async fn two_confirmations_of_one_preview_apply_once() {
     let held = Held::next_check(dir.path());
     let first = apply(&app, &owner, &previewed);
     held.wait().await;
-    let second = apply(&app, &owner, &previewed).await.unwrap();
-    assert_eq!(second.status, StatusCode::OK, "{}", second.json());
+    let second = apply(&app, &owner, &previewed);
+    tokio::time::sleep(Duration::from_millis(100)).await;
     held.release.send(()).unwrap();
     let first = first.await.unwrap();
-    assert_eq!(first.status, StatusCode::GONE, "{}", first.json());
+    assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+    let second = second.await.unwrap();
+    assert_eq!(second.status, StatusCode::GONE, "{}", second.json());
     assert_eq!(count(), before + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn large_work_runs_one_at_a_time_and_saves_go_on() {
+    let (dir, app, owner) = site("check-one-at-a-time").await;
+    let package = package_of_new_code(&app, &owner).await;
+    let started = Arc::new(AtomicUsize::new(0));
+    let (release, release_in) = channel::<()>();
+    let (count, release_in) = (started.clone(), Mutex::new(release_in));
+    formalys::js::test_seam::on_check(dir.path(), move || {
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = release_in
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30));
+        }
+    });
+    let first = post(&app, &owner, IMPORT, package.clone());
+    for _ in 0..3000 {
+        if started.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let second = post(&app, &owner, IMPORT, package);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(started.load(Ordering::SeqCst), 1, "the previews overlap");
+    saves(&app, &owner).await;
+    assert!(!second.is_finished());
+    release.send(()).unwrap();
+    for preview in [first, second] {
+        let reply = preview.await.unwrap();
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    }
 }

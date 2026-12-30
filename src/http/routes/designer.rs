@@ -1282,21 +1282,21 @@ async fn validate_change_set(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let db_state = state.clone();
     let who = caller.clone();
-    let drafted = state
-        .beside(move |db| {
-            require_designer_with(&db_state, db, &who, change_of(None))?;
-            let workspace = meta::read_workspace(db)?;
-            let mut checks = ScriptChecks::unlocked(&db_state.instance.state_dir);
-            draft_preview(&db_state, db, &who, body, workspace, None, &mut checks)
-        })
-        .await?;
-    let db_state = state.clone();
+    let keep_state = state.clone();
     state
-        .db(move |db| {
-            let session = session.as_ref().map(|value| &value.0);
-            let (status, value, _) = keep_preview(&db_state, db, &caller, session, drafted)?;
-            Ok((status, value))
-        })
+        .beside(
+            move |db| {
+                require_designer_with(&db_state, db, &who, change_of(None))?;
+                let workspace = meta::read_workspace(db)?;
+                let mut checks = ScriptChecks::unlocked(&db_state.instance.state_dir);
+                draft_preview(&db_state, db, &who, body, workspace, None, &mut checks)
+            },
+            move |db, drafted| {
+                let session = session.as_ref().map(|value| &value.0);
+                let (status, value, _) = keep_preview(&keep_state, db, &caller, session, drafted)?;
+                Ok((status, value))
+            },
+        )
         .await
 }
 
@@ -1624,15 +1624,15 @@ async fn apply_change_set(
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
     let who = caller.clone();
-    let confirmed = state
-        .beside(move |db| confirm_beside(&db_state, db, &who, body))
-        .await?;
-    let db_state = state.clone();
+    let commit_state = state.clone();
     state
-        .db(move |db| {
-            let session = session.as_ref().map(|value| &value.0);
-            commit_confirmed(&db_state, db, &caller, session, confirmed)
-        })
+        .beside(
+            move |db| confirm_beside(&db_state, db, &who, body),
+            move |db, confirmed| {
+                let session = session.as_ref().map(|value| &value.0);
+                commit_confirmed(&commit_state, db, &caller, session, confirmed)
+            },
+        )
         .await
 }
 

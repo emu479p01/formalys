@@ -1716,3 +1716,37 @@ async fn a_blocker_that_appears_during_the_check_stops_the_removal() {
     let (status, body) = kept(&w, held, removal).await;
     assert_eq!((status, body["code"].as_str()), (409, Some("blocked")));
 }
+
+/// Nothing is gone and the backup gate is free again.
+fn nothing_removed(w: &World, reply: &Reply, status: u16, code: &str) {
+    let body = reply.json();
+    assert_eq!(
+        (reply.status.as_u16(), body["code"].as_str()),
+        (status, Some(code)),
+        "{body}"
+    );
+    assert_eq!(w.count("SELECT count(*) FROM SHOP_Item"), 1);
+    assert_eq!(
+        w.count("SELECT count(*) FROM FW_Artifact WHERE kind='app' AND name='shop'"),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_whose_remaining_code_is_refused_says_so_and_removes_nothing() {
+    let (w, second, set) = held_removal("removal-refused-code").await;
+    // Code that would not be published today, in an app that stays.
+    w.sql("UPDATE FW_Artifact SET json=json_set(json, '$.code', 'const = ;') WHERE name='SALES_Rules'");
+    let reply = w.remove("shop", &set, &second).await;
+    nothing_removed(&w, &reply, 422, "script_refused");
+    w.backup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_that_cannot_be_checked_says_so_and_removes_nothing() {
+    let (w, second, set) = held_removal("removal-no-worker").await;
+    formalys::js::test_seam::no_worker(w.dir.path());
+    let reply = w.remove("shop", &set, &second).await;
+    nothing_removed(&w, &reply, 503, "script_check_unavailable");
+    w.backup().await;
+}

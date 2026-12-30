@@ -455,7 +455,8 @@ async fn import_preview(
     }
     let db_state = state.clone();
     let who = caller.clone();
-    let drafted = state
+    let keep_state = state.clone();
+    state
         .beside(move |db| {
             let caller = who;
             if !caller.is_owner
@@ -651,11 +652,8 @@ async fn import_preview(
                 replaced: pkg.pointer("/scope/models").cloned(),
                 scope_type: scope_type.to_string(),
             })
-        })
-        .await?;
-    let db_state = state.clone();
-    state
-        .db(move |db| {
+        }, move |db, drafted| {
+            let db_state = keep_state;
             let Uploaded {
                 drafted,
                 origin,
