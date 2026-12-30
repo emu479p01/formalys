@@ -5,6 +5,7 @@
   const { parse, stringify } = JSON;
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const PlainFunction = Function;
+  const { getPrototypeOf, setPrototypeOf } = Reflect;
   const program = parse(programJson);
   const tables = new Map(program.tables.map((t) => [t.name, t]));
   const LOG_LINES = 100;
@@ -241,24 +242,29 @@
     },
   });
   // A function whose code was not sent with the program is fetched and compiled
-  // when it is first called or asked for by name. Until then the map holds a
-  // function that does that, so the methods of Map work and listing loads none.
+  // when it is first called or asked for by name. The map always holds the one
+  // function object that does that, so every way of reading it gives the same
+  // one, the methods of Map work and listing loads none.
   const unloaded = new WeakMap();
   function later(name) {
-    let handler;
-    const load = () => (handler ??= fetchFunction(name));
-    const first = (ctx, args, s) => load()(ctx, args, s);
-    unloaded.set(first, load);
-    return first;
+    let compiled;
+    const handler = (ctx, args, s) => load()(ctx, args, s);
+    const load = () => {
+      if (!compiled) {
+        compiled = fetchFunction(name);
+        // An async handler is told apart by its constructor.
+        setPrototypeOf(handler, getPrototypeOf(compiled));
+      }
+      return compiled;
+    };
+    unloaded.set(handler, load);
+    return handler;
   }
   class Actions extends Map {
     get(name) {
       const value = super.get(name);
-      const load = unloaded.get(value);
-      if (!load) return value;
-      const handler = load();
-      super.set(name, handler);
-      return handler;
+      unloaded.get(value)?.();
+      return value;
     }
   }
   const actions = new Actions();

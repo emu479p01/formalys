@@ -133,3 +133,62 @@ fn listing_the_functions_does_not_load_them() {
     let error = call(&mut worker, "broken").unwrap_err();
     assert_eq!(error.name, "ScriptLoadError", "{error}");
 }
+
+#[test]
+fn each_function_is_one_object_however_it_is_read() {
+    let mut worker = serve(
+        &["kernel.actions.set('same', () => {
+            const map = kernel.actions;
+            const read = () => [
+                Map.prototype.get.call(map, 'f'),
+                [...map.values()][1],
+                [...map.entries()][1][1],
+                [...map][1][1],
+                new Map(map).get('f'),
+                (() => { let found; map.forEach((v, k) => { if (k === 'f') found = v; }); return found; })(),
+            ];
+            const before = read();
+            const got = map.get('f');
+            const all = [...before, got, ...read(), map.get('f')];
+            return [all.every((f) => f === got), got()];
+        });"],
+        vec![function("f", Mode::Transactional, "return 7;")],
+    );
+    assert_eq!(call(&mut worker, "same").unwrap(), json!([true, 7]));
+    assert_eq!(call(&mut worker, "f").unwrap(), json!(7));
+    assert_eq!(call(&mut worker, "same").unwrap(), json!([true, 7]));
+}
+
+#[test]
+fn a_function_that_does_not_load_says_so_when_it_is_asked_for() {
+    let mut worker = serve(
+        &["kernel.actions.set('ask', () => {
+            const listed = [...kernel.actions.values()][1];
+            const messages = [];
+            for (const read of [() => kernel.actions.get('broken'), () => listed()]) {
+                try { read(); } catch (error) { messages.push(error.message.split(':')[0]); }
+            }
+            return messages;
+        });"],
+        vec![function("broken", Mode::Transactional, "return (")],
+    );
+    assert_eq!(
+        call(&mut worker, "ask").unwrap(),
+        json!(["Function 'broken'", "Function 'broken'"])
+    );
+}
+
+#[test]
+fn an_async_function_with_extensions_is_still_seen_as_async_when_asked_for() {
+    let mut waits = function("waits", Mode::Async, "return 1;");
+    waits.extensions.push(Script {
+        name: "more".into(),
+        code: "return await next();".into(),
+    });
+    let mut worker = serve(
+        &["kernel.actions.set('kind', () => kernel.actions.get('waits').constructor.name);"],
+        vec![waits],
+    );
+    assert_eq!(call(&mut worker, "kind").unwrap(), json!("AsyncFunction"));
+    assert_eq!(call(&mut worker, "waits").unwrap(), json!(1));
+}
