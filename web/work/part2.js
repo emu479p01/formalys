@@ -33,7 +33,8 @@
  */
 
 import { el, clearNode, renderBanner, openModal, confirmDialog } from '../core/dom.js';
-import { t } from '../core/i18n.js';
+import { t, getLocale } from '../core/i18n.js';
+import { formatDateLocale } from './format.js';
 import { api, ApiError } from '../core/api.js';
 import { buildReportQuery, isDatetimeParameter, reportDatetimeValue, reportParameterKey } from './logic.js';
 import { renderFieldControl } from './formRenderer.js';
@@ -41,7 +42,7 @@ import {
   createFunctionInputs,
   functionErrorBanner,
   loadFunctionContract,
-  renderFunctionResult,
+  functionDoneNodes,
 } from './functionInputs.js';
 
 /**
@@ -119,6 +120,14 @@ function formatBytes(bytes) {
   if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
   if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
   return `${(n / 1073741824).toFixed(2)} GB`;
+}
+
+/** Who added the entry and when, in the reader's locale and time zone. */
+function attachmentByline(item) {
+  return t('ui.work.part2.attachmentAddedBy', {
+    name: item.createdByName || item.createdBy || t('ui.work.part2.attachmentUnknownAuthor'),
+    at: formatDateLocale(new Date(item.createdAt * 1000).toISOString(), getLocale(), true),
+  });
 }
 
 /**
@@ -307,6 +316,11 @@ export function renderAttachmentPanel({ tableName, recordId }) {
             return el('li', { className: 'attachment-row', 'data-testid': `attachment-item-${item.kind}` }, [
               el('div', { className: 'attachment-main' }, mainChildren),
               el('div', { className: 'attachment-actions' }, actionChildren),
+              el('div', {
+                className: 'muted-text attachment-meta',
+                'data-testid': 'attachment-meta',
+                text: attachmentByline(item),
+              }),
             ]);
           })),
         );
@@ -1056,8 +1070,9 @@ export function renderActionPage({ functionName, tables = [], enums = [] }) {
       try {
         const result = await inputs.run(body);
         clearNode(statusHost);
-        statusHost.appendChild(renderBanner({ type: 'success', text: t('ui.work.part2.actionDone') }));
-        resultHost.appendChild(renderFunctionResult(result));
+        const [banner, details] = functionDoneNodes(result);
+        statusHost.appendChild(banner);
+        if (details) resultHost.appendChild(details);
       } catch (err) {
         clearNode(statusHost);
         statusHost.appendChild(functionErrorBanner(err));

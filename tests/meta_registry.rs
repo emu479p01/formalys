@@ -398,3 +398,33 @@ fn caller_artifacts_are_not_mutated_by_merge() {
     let _ = build_registry(&artifacts).unwrap();
     assert_eq!(artifacts, snapshot);
 }
+
+#[test]
+fn form_action_result_display_is_one_of_three_words() {
+    let form = |display: Value| {
+        build_registry(&[
+            app("sales", "CUS"),
+            table("SALES_Customer", "sales", "Base", "CUS"),
+            json!({"kind":"function","name":"SALES_Run","app":"sales","model":"Base","layer":"CUS","code":"return 1;"}),
+            json!({"kind":"form","name":"SALES_CustomerForm","app":"sales","model":"Base","layer":"CUS","table":"SALES_Customer",
+                "actions":[{"label":"Run","type":"function","action":"SALES_Run","resultDisplay":display}]}),
+        ])
+    };
+    for display in ["hidden", "expandable", "expanded"] {
+        assert_eq!(
+            form(json!(display))
+                .err()
+                .map(|e| e.into_iter().map(|e| e.error).collect::<Vec<_>>()),
+            None,
+            "{display}"
+        );
+    }
+    for display in [json!("open"), json!(true), Value::Null] {
+        assert!(
+            form(display.clone())
+                .err()
+                .is_some_and(|errors| errors.iter().any(|e| e.error.contains("resultDisplay"))),
+            "{display}"
+        );
+    }
+}

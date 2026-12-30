@@ -1094,6 +1094,19 @@ def main():
             # Scroll attachments into view and capture
             page.get_by_test_id("work-attachments-panel").scroll_into_view_if_needed()
             save_shot(page, "attachments-en-desktop")
+            # Every entry says who added it and when; the same after a reload.
+            bylines = page.get_by_test_id("attachment-meta").all_inner_texts()
+            assert len(bylines) == 2, bylines
+            assert all(t.startswith("Added by ") and " · " in t and "Unknown" not in t for t in bylines), bylines
+            page.reload()
+            page.get_by_test_id("attachment-item-url").wait_for(timeout=10000)
+            assert page.get_by_test_id("attachment-meta").all_inner_texts() == bylines
+            desktop_size = page.viewport_size
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.get_by_test_id("work-attachments-panel").scroll_into_view_if_needed()
+            check_no_hscroll(page, "attachments-en-390")
+            save_shot(page, "attachments-en-390")
+            page.set_viewport_size(desktop_size)
 
             # 6. List screenshot with data (EN desktop + 360px) and exact decimal check
             page.goto(f"{origin}/app/sales/form/SALES_OrderForm")
