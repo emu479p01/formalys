@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Formalys API Starter",
-    "description": "An empty starter for the Formalys API. Open the Variables tab of this collection, fill in baseUrl (without a slash at the end) and only the values you need, then run '1. Connection'.\n\nBehind Cloudflare Access, also fill in cfClientId and cfClientSecret from a service token that a Service Auth policy of this application allows. Leave both empty without Access.\n\nThe values stay in the collection. Remove them before you share or export it.",
+    "description": "An empty starter for the Formalys API. Open the Variables tab of this collection, fill in baseUrl (without a slash at the end) and only the values you need, then run '1. Connection'.\n\nSelect 'No environment': values of an environment win over those of the collection.\n\nBehind Cloudflare Access, also fill in cfClientId and cfClientSecret from a service token that a Service Auth policy of this application allows. Leave both empty without Access.\n\nThe values stay in the collection. Remove them before you share or export it.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -175,6 +175,12 @@
                   "value": "csv",
                   "disabled": false,
                   "description": "Only csv"
+                },
+                {
+                  "key": "param.NAME",
+                  "value": "value",
+                  "disabled": true,
+                  "description": "Parameter of the view"
                 }
               ]
             }
@@ -547,7 +553,7 @@
                 "value": "application/json"
               }
             ],
-            "description": "sys_version is the version you read. If someone changed the record since, the answer is 409: run Get record again.",
+            "description": "Run Get record or Create record first: they fill in sysVersion, the version you read. Replace fieldName and the value. If someone changed the record since, the answer is 409: run Get record again.",
             "url": {
               "raw": "{{baseUrl}}/api/data/{{table}}/{{recordId}}",
               "host": [
