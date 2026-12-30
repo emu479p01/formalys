@@ -35,9 +35,10 @@ import {
   createFunctionInputs,
   functionErrorBanner,
   loadFunctionContract,
-  renderFunctionResult,
+  functionDoneNodes,
 } from './functionInputs.js';
 import { renderAttachmentPanel, renderEmbeddedChart } from './part2.js';
+import { leaveListNotice } from './listPage.js';
 import { RECORD_SAVED_EVENT } from './aiAssistant.js';
 
 export function mountFormPage(container, context) {
@@ -706,7 +707,7 @@ export function mountFormPage(container, context) {
     }
   }
 
-  // Shows the record as the function left it.
+  // Shows the record as the function left it. 'gone' when the function removed it.
   async function reloadRecord() {
     try {
       const loaded = await api.get(`/api/data/${encodeURIComponent(table.name)}/${encodeURIComponent(recordId)}`);
@@ -714,10 +715,8 @@ export function mountFormPage(container, context) {
       baseRecord = { ...loaded };
       record = { ...loaded };
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        await router.replace(`/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`, { skipGuard: true });
-        return;
-      }
+      if (cancelled) return;
+      if (err instanceof ApiError && err.status === 404) return 'gone';
       statusHost.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
       return;
     }
@@ -792,14 +791,24 @@ export function mountFormPage(container, context) {
           // The dialog stays until the record is shown, so nothing is typed
           // into values that are about to be replaced.
           // The function has run: a failed reload must not look like a failed run.
-          await reloadRecord().catch((err) => {
+          const after = await reloadRecord().catch((err) => {
             statusHost.appendChild(renderBanner({ type: 'error', text: err instanceof ApiError ? err.message : String(err) }));
           });
           setRunning(false);
           close('done');
           if (cancelled) return;
-          statusHost.appendChild(renderBanner({ type: 'success', text: t('ui.work.part2.actionDone') }));
-          statusHost.appendChild(renderFunctionResult(result));
+          const done = functionDoneNodes(result, action.resultDisplay);
+          if (after === 'gone') {
+            // The record is gone, so the list says that the function finished.
+            leaveListNotice(done);
+            try {
+              await router.replace(`/app/${encodeURIComponent(appName)}/form/${encodeURIComponent(formName)}`, { skipGuard: true });
+            } finally {
+              leaveListNotice(null);
+            }
+            return;
+          }
+          statusHost.append(...done);
         } catch (err) {
           setRunning(false);
           runBtn.disabled = false;

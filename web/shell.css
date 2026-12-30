@@ -1863,6 +1863,96 @@ input[type="radio"] {
   flex-wrap: wrap;
 }
 
+.role-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.role-chips,
+.role-options {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.role-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.role-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding-left: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.role-chip-remove {
+  min-width: 32px;
+  min-height: 32px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.role-options {
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.role-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 10px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.role-option:hover,
+.role-option.is-active {
+  background: var(--surface-subtle);
+}
+
+.role-option.is-active {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.role-check {
+  flex: none;
+  width: 16px;
+}
+
+.role-option[aria-selected="true"] .role-check::before {
+  content: "✓";
+}
+
+@media (max-width: 640px) {
+  .role-option,
+  .role-chip-remove {
+    min-height: 44px;
+  }
+
+  .role-chip-remove {
+    min-width: 44px;
+  }
+}
+
 .form-stack-tight {
   display: flex;
   flex-direction: column;

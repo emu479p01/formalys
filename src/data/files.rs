@@ -206,7 +206,8 @@ pub fn attachment(db: &Connection, id: &str) -> Result<Option<AttachmentRow>, Da
 }
 
 const PUBLIC_COLUMNS: &str =
-    "attachmentId, name, createdAt, createdBy, mimeType, bytes, sha256, text, url, kind";
+    "attachmentId, name, createdAt, createdBy, mimeType, bytes, sha256, text, url, kind,
+     (SELECT display_name FROM FW_Account WHERE email = FW_Attachment.createdBy)";
 
 pub fn list(db: &Connection, table: &str, id: i64) -> Result<Vec<Value>, DataError> {
     let sql = format!(
@@ -221,7 +222,8 @@ pub fn list(db: &Connection, table: &str, id: i64) -> Result<Vec<Value>, DataErr
         .map_err(|_| DataError::Internal)
 }
 
-/// Column order: id, name, createdAt, createdBy, mimeType, bytes, sha256, text, url, kind.
+/// Column order: id, name, createdAt, createdBy, mimeType, bytes, sha256, text, url, kind,
+/// author's display name.
 fn public_row_ordered(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let kind: String = row.get(9)?;
     let mut object = serde_json::Map::new();
@@ -230,6 +232,10 @@ fn public_row_ordered(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     object.insert("name".into(), json!(row.get::<_, String>(1)?));
     object.insert("createdAt".into(), json!(row.get::<_, i64>(2)?));
     object.insert("createdBy".into(), json!(row.get::<_, String>(3)?));
+    object.insert(
+        "createdByName".into(),
+        json!(row.get::<_, Option<String>>(10)?),
+    );
     match kind.as_str() {
         "file" => {
             object.insert("mimeType".into(), json!(row.get::<_, String>(4)?));

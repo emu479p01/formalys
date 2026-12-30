@@ -2040,6 +2040,17 @@ fn validate_form_action(
         ));
         return;
     }
+    if let Some(display) = action.get("resultDisplay")
+        && !matches!(display.as_str(), Some("hidden" | "expandable" | "expanded"))
+    {
+        errors.push(err(
+            kind,
+            form,
+            format!(
+                "{context}: action '{label}' resultDisplay must be 'hidden', 'expandable' or 'expanded'"
+            ),
+        ));
+    }
     let form_app = owner_app(artifact_app, "form", form);
     let check_dep = |target_kind: &str, target_name: &str, errors: &mut Vec<RegistryError>| {
         let target_app = owner_app(artifact_app, target_kind, target_name);

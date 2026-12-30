@@ -11,6 +11,8 @@ Runs the real `formalys-web instance serve` binary against SQLite, without mocks
   e. An app with a dependent app shows the blocker.
   f. An app with a record and an attachment is removed (backup, password, name), leaves the
      menu, another app still works, and its package imports again empty.
+  g. On a second server with 200 roles and 8 applications: roles chosen by search, keyboard and
+     touch, and the search field over the applications, on a desktop and at 390 px.
 
 Screenshots go to $FORMALYS_UI_SCREENSHOTS.
 """
@@ -260,6 +262,95 @@ def app_admin(browser, origin, errors, owner):
     builder.close()
 
 
+def many_roles(browser, errors):
+    step("g. 200 roles and 8 applications")
+    person = "picker@example.test"
+    with RealFormalysServer(env_name="DEV", instance="admin-roles") as origin:
+        context = browser.new_context(viewport=DESKTOP, ignore_https_errors=True)
+        page = context.new_page()
+        page.on("pageerror", lambda e: errors.append(f"owner: {e}"))
+        login_owner(page, origin)
+        apps = ["sales"] + [f"extra{n}" for n in range(7)]
+        publish(page, "Apps", [
+            {"kind": "app", "name": a, "label": a.capitalize(), "defaultLocale": "en",
+             "models": [{"name": "core", "label": "Core", "layer": "DEV"}]} for a in apps])
+        publish(page, "Roles", [
+            {"kind": "role", "name": f"SALES_Role{n:03d}", "label": f"Sales role {n:03d}", "app": "sales",
+             "model": "core", "layer": "DEV", "privileges": [], "duties": []} for n in range(200)])
+        ok(page, "POST", "/api/system/security/users",
+           {"email": person, "password": "PickerPassphrase123!", "enabled": True,
+            "roles": ["SALES_Role001"], "appAccess": []})
+
+        def open_editor():
+            page.goto(f"{origin}/settings/users")
+            page.get_by_test_id("users-table").locator("tr", has_text=person).get_by_role(
+                "button", name="Edit", exact=True).click()
+            page.get_by_test_id("user-form-save").wait_for()
+
+        def stored():
+            users = ok(page, "GET", "/api/system/security/users")["data"]
+            return sorted(next(u for u in users if u.get("email") == person)["roles"])
+
+        open_editor()
+        field = page.get_by_role("combobox", name="Roles")
+        options = page.get_by_role("listbox", name="Roles").get_by_role("option")
+        field.focus()
+        assert options.count() == 0, "the list opens before it is asked for"
+        page.keyboard.press("ArrowUp")
+        assert options.count() == 200
+        last = page.get_by_test_id("user-role-option-SALES_Role199")
+        assert field.get_attribute("aria-activedescendant") == last.get_attribute("id")
+        box, list_box = last.bounding_box(), page.get_by_test_id("user-role-listbox").bounding_box()
+        assert box["y"] + box["height"] <= list_box["y"] + list_box["height"] + 1, "the active role is not shown"
+        page.keyboard.type("role 17")
+        assert options.count() == 10
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        page.get_by_test_id("user-role-chip-SALES_Role171").wait_for()
+        shot(page, "role-picker-open")
+        page.keyboard.press("Escape")
+        assert options.count() == 0 and page.get_by_test_id("user-form-save").is_visible()
+        page.get_by_test_id("user-role-remove-SALES_Role001").focus()
+        page.keyboard.press("Enter")
+        page.get_by_test_id("user-role-chip-SALES_Role001").wait_for(state="detached")
+        assert page.evaluate("document.activeElement.dataset.testid") == "user-role-remove-SALES_Role171"
+
+        search = page.get_by_test_id("user-grants-search")
+        page.get_by_test_id("user-grant-open-extra3").check()
+        search.fill("sales")
+        assert page.get_by_test_id("user-grant-row-sales").is_visible()
+        assert page.get_by_test_id("user-grant-row-extra3").is_hidden()
+        search.press("Escape")
+        assert search.input_value() == "" and page.get_by_test_id("user-grant-row-extra3").is_visible()
+        search.fill("sales")
+        page.get_by_test_id("user-form-save").click()
+        page.get_by_test_id("user-form-save").wait_for(state="detached")
+        assert stored() == ["SALES_Role171"], stored()
+
+        page.set_viewport_size({"width": 390, "height": 844})
+        open_editor()
+        assert page.get_by_test_id("user-grant-open-extra3").is_checked(), "a hidden row lost its tick"
+        page.get_by_test_id("user-grants-search").fill("sales")
+        assert page.get_by_test_id("user-grant-row-extra3").is_hidden(), "a hidden row shows on a phone"
+        page.get_by_test_id("user-role-search").fill("role 19")
+        option = page.get_by_test_id("user-role-option-SALES_Role190")
+        option.click()
+        assert option.get_attribute("aria-selected") == "true"
+        for control in (option, page.get_by_test_id("user-role-remove-SALES_Role190")):
+            size = control.bounding_box()
+            assert size["height"] >= 44, size
+        scroll, client = page.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+        assert scroll <= client + 1, f"horizontal overflow {scroll} > {client}"
+        page.get_by_test_id("user-roles-picker").scroll_into_view_if_needed()
+        page.screenshot(path=str(SCREENSHOT_DIR / "role-picker-390.png"))
+        page.get_by_test_id("user-grants-search").scroll_into_view_if_needed()
+        page.screenshot(path=str(SCREENSHOT_DIR / "app-search-390.png"))
+        page.get_by_test_id("user-form-save").click()
+        page.get_by_test_id("user-form-save").wait_for(state="detached")
+        assert stored() == ["SALES_Role171", "SALES_Role190"], stored()
+        context.close()
+
+
 def invites(browser, origin, errors, owner):
     step("d. a cancelled invite's link stops working")
     owner.goto(f"{origin}/settings/invites")
@@ -376,6 +467,7 @@ def main():
         app_admin(browser, origin, errors, owner)
         invites(browser, origin, errors, owner)
         removal(origin, owner)
+        many_roles(browser, errors)
         browser.close()
     assert not errors, f"page errors: {json.dumps(errors)}"
     print("PASS: e2e_admin real-server suite passed!")

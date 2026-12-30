@@ -19,6 +19,8 @@ const MAX_LIVE_TOKENS: i64 = 500;
 const CALLS_PER_MINUTE: usize = 120;
 /// Of the three action workers, so that one stays free for signed-in people.
 const RUNNING_AT_ONCE: usize = 2;
+/// What a refused program waits while other tokens hold both places.
+pub(crate) const BUSY_RETRY_SECONDS: u64 = 5;
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// A token that may be used now.
@@ -106,6 +108,7 @@ pub(crate) fn drop_missing(db: &Connection, registry: &Registry) -> rusqlite::Re
             "DELETE FROM FW_FunctionTokenScope WHERE functionName=?1",
             [name],
         )?;
+        db.execute("DELETE FROM FW_FunctionCall WHERE functionName=?1", [name])?;
     }
     Ok(())
 }
@@ -142,6 +145,15 @@ struct Calls {
 #[derive(Clone, Default)]
 pub(crate) struct Limiter(Arc<Mutex<Calls>>);
 
+/// Why a call did not get a place.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The token itself is over its limit or already running; seconds to wait.
+    OwnLimit(u64),
+    /// Other tokens hold every place.
+    Busy,
+}
+
 /// A running call. Dropping it frees its place.
 pub(crate) struct Running(Limiter, i64);
 
@@ -152,22 +164,24 @@ impl Drop for Running {
 }
 
 impl Calls {
-    /// Counts one request of the token, or says how many seconds to wait.
-    fn count(&mut self, id: i64) -> Result<(), u64> {
-        let now = Instant::now();
+    /// The seconds until the token may send another request, if it is over its limit.
+    fn wait(&mut self, id: i64, now: Instant) -> Option<u64> {
         let recent = self.recent.entry(id).or_default();
         while recent.front().is_some_and(|at| now - *at >= MINUTE) {
             recent.pop_front();
         }
-        match recent.front() {
-            Some(first) if recent.len() >= CALLS_PER_MINUTE => {
-                Err((MINUTE - (now - *first)).as_secs().max(1))
-            }
-            _ => {
-                recent.push_back(now);
-                Ok(())
-            }
+        let first = recent.front()?;
+        (recent.len() >= CALLS_PER_MINUTE).then(|| (MINUTE - (now - *first)).as_secs().max(1))
+    }
+
+    /// Counts one request of the token, or says how many seconds to wait.
+    fn count(&mut self, id: i64) -> Result<(), u64> {
+        let now = Instant::now();
+        if let Some(seconds) = self.wait(id, now) {
+            return Err(seconds);
         }
+        self.recent.entry(id).or_default().push_back(now);
+        Ok(())
     }
 }
 
@@ -180,13 +194,19 @@ impl Limiter {
         self.calls().count(id)
     }
 
-    /// A place to run one function, or the seconds to wait.
-    pub(crate) fn start(&self, id: i64) -> Result<Running, u64> {
+    /// A place to run one function. A refused call is not counted.
+    pub(crate) fn start(&self, id: i64) -> Result<Running, Refusal> {
         let mut calls = self.calls();
-        if calls.running.contains(&id) || calls.running.len() >= RUNNING_AT_ONCE {
-            return Err(1);
+        if calls.running.contains(&id) {
+            return Err(Refusal::OwnLimit(1));
         }
-        calls.count(id)?;
+        if let Some(seconds) = calls.wait(id, Instant::now()) {
+            return Err(Refusal::OwnLimit(seconds));
+        }
+        if calls.running.len() >= RUNNING_AT_ONCE {
+            return Err(Refusal::Busy);
+        }
+        calls.count(id).map_err(Refusal::OwnLimit)?;
         calls.running.insert(id);
         Ok(Running(self.clone(), id))
     }
@@ -427,16 +447,23 @@ pub(crate) fn revoke(db: &mut Connection, caller: &Caller, id: &str) -> ApiResul
 
 #[cfg(test)]
 mod tests {
-    use super::Limiter;
+    use super::{CALLS_PER_MINUTE, Limiter, Refusal};
 
     #[test]
     fn one_call_runs_per_token_and_two_in_all() {
         let calls = Limiter::default();
         let first = calls.start(1).unwrap();
-        assert_eq!(calls.start(1).err(), Some(1));
-        let _second = calls.start(2).unwrap();
-        assert_eq!(calls.start(3).err(), Some(1));
+        assert_eq!(calls.start(1).err(), Some(Refusal::OwnLimit(1)));
+        let second = calls.start(2).unwrap();
+        assert_eq!(calls.start(3).err(), Some(Refusal::Busy));
+        // Its own call is running: that is the token's limit, not a busy server.
+        assert_eq!(calls.start(2).err(), Some(Refusal::OwnLimit(1)));
+        for _ in 0..CALLS_PER_MINUTE {
+            calls.count(4).unwrap();
+        }
+        assert!(matches!(calls.start(4).err(), Some(Refusal::OwnLimit(_))));
         drop(first);
         assert!(calls.start(3).is_ok());
+        drop(second);
     }
 }

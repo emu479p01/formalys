@@ -377,12 +377,29 @@ export function createFunctionInputs({ contract, tables = [], enums = [], record
   return { node, read, run, first: () => node.querySelector('input, select, textarea, button') };
 }
 
-/** What a function returned. */
-export function renderFunctionResult(result) {
-  return el('div', { className: 'form-stack', 'data-testid': 'action-result' }, [
-    el('h2', { className: 'review-subheading', text: t('ui.work.part2.actionResultHeading') }),
+/**
+ * What a function returned, closed behind "View details". `display` is the action's
+ * `resultDisplay`: hidden, expandable (when absent) or expanded. Null when there is
+ * nothing to show.
+ */
+export function renderFunctionResult(result, display) {
+  // The server answers {"ok":true} for a function that returns nothing.
+  const empty = result === null || result === undefined || result === ''
+    || (typeof result === 'object' && (Object.keys(result).length === 0
+      || (result.ok === true && Object.keys(result).length === 1)));
+  if (empty || display === 'hidden') return null;
+  return el('details', { className: 'panel-details action-result', open: display === 'expanded', 'data-testid': 'action-result' }, [
+    el('summary', { text: t('ui.work.part2.actionViewDetails') }),
     el('pre', { className: 'mono', text: typeof result === 'string' ? result : JSON.stringify(result, null, 2) }),
   ]);
+}
+
+/** The success message of a finished function, with what it returned. */
+export function functionDoneNodes(result, display) {
+  return [
+    renderBanner({ type: 'success', text: t('ui.work.part2.actionDone') }),
+    renderFunctionResult(result, display),
+  ].filter(Boolean);
 }
 
 /** Why a run failed, in the words the person can act on. */

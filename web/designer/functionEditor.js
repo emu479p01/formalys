@@ -133,7 +133,10 @@ export function renderFunctionDefinition({ draft, catalog, readOnly, onChange })
       el('div', { className: 'section-head' }, [
         el('strong', { className: 'section-mini-title', text: t('ui.designer.editor.parameters') }),
         button('function-add-param', t('ui.designer.editor.fn.addParameter'), () => {
-          draft.parameters = [...parameters, { name: `param${parameters.length + 1}`, type: 'string' }];
+          const taken = new Set(parameters.map((p) => p.name));
+          let n = 1;
+          while (taken.has(`param${n}`)) n += 1;
+          draft.parameters = [...parameters, { name: `param${n}`, type: 'string' }];
           onChange();
           redraw();
         }),

@@ -1,4 +1,4 @@
-use super::{function_token, host_api::DataHost, params, worker};
+use super::{function_token, host_api::DataHost, idempotency::Repeat, params, worker};
 use crate::{
     access::{ActorVia, Environment, PolicyGrants, app_grant, eval, record_audit},
     auth::{Caller, SessionBinding, store},
@@ -10,8 +10,12 @@ use crate::{
     http::error::{ApiError, ApiResult},
     meta::Registry,
 };
+use axum::{
+    Json,
+    response::{IntoResponse, Response},
+};
 use formalys_js::{Host, Limits, ScriptError, Worker};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -67,6 +71,8 @@ pub(crate) struct Action {
     pub args: Value,
     pub state_dir: PathBuf,
     pub environment: Environment,
+    /// The `Idempotency-Key` of a call by a function token.
+    pub repeat: Option<Repeat>,
 }
 
 struct Authorized {
@@ -77,7 +83,7 @@ struct Authorized {
 }
 
 pub(crate) enum Prepared {
-    Completed(Value),
+    Completed(Response),
     Async(Box<AsyncAction>),
 }
 
@@ -91,6 +97,21 @@ impl Action {
     pub(crate) fn prepare(mut self, db: &Connection) -> ApiResult<Prepared> {
         let registry = live_registry(&self.state_dir, db).map_err(|_| ApiError::internal())?;
         let owner = self.authorize(db, &registry)?;
+        // A stored answer comes before the check of the arguments: what the first
+        // call changed must not refuse its repeat.
+        if let Some(repeat) = &mut self.repeat {
+            repeat.args = super::idempotency::args_hash(&self.args);
+            if let Some(response) = repeat.stored(db, &self.name)? {
+                return Ok(Prepared::Completed(response));
+            }
+            if repeat.only_stored {
+                return Err(ApiError::new(
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    "rate_limit",
+                    "Try again later",
+                ));
+            }
+        }
         let subject = params::Subject {
             account_id: self.caller.account_id,
             email: &self.caller.email,
@@ -126,14 +147,31 @@ impl Action {
                 database: database.into(),
             })));
         }
+        // With a key, the answer commits together with the work of the function.
+        let around = match &self.repeat {
+            Some(_) => Some(Transaction::new_unchecked(
+                db,
+                TransactionBehavior::Immediate,
+            )?),
+            None => None,
+        };
         let mut host = ActionHost {
             action: &self,
             verified: &verified,
             connection: ActionConnection::Borrowed(db),
             level: 0,
+            enclosed: around.is_some(),
+            started: false,
             disclosed: RefCell::new(Vec::new()),
         };
-        self.invoke(&verified, &mut host).map(Prepared::Completed)
+        let value = self.invoke(&verified, &mut host)?;
+        if let (Some(around), Some(repeat)) = (around, &self.repeat) {
+            let result = Ok(value);
+            repeat.keep(&around, &self.name, &result)?;
+            around.commit()?;
+            return result.map(|value| Prepared::Completed(Json(value).into_response()));
+        }
+        Ok(Prepared::Completed(Json(value).into_response()))
     }
 
     /// The contract of the function, under the same rights as running it.
@@ -188,6 +226,14 @@ impl Action {
         if !worker.actions().contains(&self.name) {
             return Err(ApiError::not_found());
         }
+        // An async function commits as it goes, so the key is marked before it starts.
+        if let Some(repeat) = &self.repeat
+            && verified.asynchronous
+        {
+            let db = host.connection.borrow()?;
+            repeat.begin(&db, &self.name)?;
+            host.started = true;
+        }
         let outcome = worker.invoke(host, &self.caller.email, &self.name, &self.args.to_string());
         let disclosed = host.disclosed.borrow().clone();
         let result = outcome.map_err(|mut error| {
@@ -233,9 +279,22 @@ impl AsyncAction {
             verified: &self.verified,
             connection: ActionConnection::Idle(&self.database),
             level: 0,
+            enclosed: false,
+            started: false,
             disclosed: RefCell::new(Vec::new()),
         };
-        self.action.invoke(&self.verified, &mut host)
+        let result = self.action.invoke(&self.verified, &mut host);
+        let started = host.started;
+        drop(host);
+        // A failure is stored too, since parts may be saved. If storing fails the
+        // marker stays, and the key is not run again.
+        if started
+            && let Some(repeat) = &self.action.repeat
+            && let Ok(db) = ActionConnection::Idle(&self.database).borrow()
+        {
+            let _ = repeat.keep(&db, &self.action.name, &result);
+        }
+        result
     }
 }
 
@@ -284,6 +343,10 @@ struct ActionHost<'a> {
     verified: &'a Authorized,
     connection: ActionConnection<'a>,
     level: u32,
+    /// A transaction around the whole call is open, so the function's own is a savepoint.
+    enclosed: bool,
+    /// The marker of the call's key is stored.
+    started: bool,
     /// Clear encrypted values this request handed to the function.
     disclosed: RefCell<Vec<String>>,
 }
@@ -308,7 +371,7 @@ impl ActionHost<'_> {
             .then(|| self.authorize(&db))
             .and_then(Result::err);
         let rollback = rollback || denied.is_some();
-        if self.level == 1 {
+        if self.level == 1 && !self.enclosed {
             let sql = if rollback { "ROLLBACK" } else { "COMMIT" };
             db.execute_batch(sql).map_err(|_| tx_failed())?;
             drop(db);
@@ -345,7 +408,7 @@ impl Host for ActionHost<'_> {
             self.connection = ActionConnection::Transaction(path, db);
         } else {
             let db = self.connection.borrow().map_err(|_| tx_failed())?;
-            if self.level == 0 {
+            if self.level == 0 && !self.enclosed {
                 db.execute_batch("BEGIN IMMEDIATE")
                     .map_err(|_| tx_failed())?;
                 if let Err(error) = self.authorize(&db) {
