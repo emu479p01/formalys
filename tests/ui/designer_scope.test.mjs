@@ -80,3 +80,11 @@ test('the switcher shows the old application again when the person stays', async
   await settle();
   assert.equal(view.switcher.value, 'crm');
 });
+
+test('an address that names a removed application says so instead of blaming the search', () => {
+  const said = (node) => node.findAll((n) => /\btree-empty\b/.test(n.className ?? '')).map((n) => n.textContent);
+  const gone = tree({ appName: 'gone' });
+  assert.deepEqual(gone.apps(), []);
+  assert.deepEqual(said(gone.node), ['This item could not be found in the current workspace.']);
+  assert.deepEqual(said(tree({ appName: 'crm', searchQuery: 'zzz' }).node), ['Nothing matches your search.']);
+});

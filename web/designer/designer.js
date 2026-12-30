@@ -743,7 +743,7 @@ export function renderDesignerTree({ store, state, route, searchQuery, onSearch,
   }
 
   if (!matchedAny) {
-    listWrap.appendChild(el('p', { className: 'muted-text tree-empty', text: t('ui.designer.treeNoMatch') }));
+    listWrap.appendChild(el('p', { className: 'muted-text tree-empty', text: t(apps.length ? 'ui.designer.treeNoMatch' : 'ui.designer.notFound') }));
   }
 
   const all = (testId, key, open) => {
