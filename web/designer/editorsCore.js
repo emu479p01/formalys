@@ -1853,6 +1853,7 @@ export function renderFormEditor({ draft: rawDraft, store, chain, isExtension, r
         'data-testid': `form-action-type-${ai}`,
         onChange: () => {
           act.type = aType.value;
+          if (act.type === 'report') delete act.resultDisplay;
           if (act.type === 'function') {
             delete act.target;
             delete act.picker;
@@ -1896,6 +1897,19 @@ export function renderFormEditor({ draft: rawDraft, store, chain, isExtension, r
           ...functions.map((f) => el('option', { value: f.name, text: f.label ? `${f.label} (${f.name})` : f.name, selected: f.name === act.action })),
         ]);
         extraActionFields.push(labelled(t('ui.designer.kind.function'), fnSel));
+        const shownSel = el('select', {
+          className: 'select',
+          disabled: readOnly,
+          'data-testid': `form-action-result-${ai}`,
+          onChange: () => {
+            if (shownSel.value === 'expandable') delete act.resultDisplay;
+            else act.resultDisplay = shownSel.value;
+            onChange();
+          },
+        }, ['expandable', 'expanded', 'hidden'].map((value) =>
+          el('option', { value, text: t(`ui.designer.editor.resultDisplay.${value}`), selected: value === (act.resultDisplay || 'expandable') }),
+        ));
+        extraActionFields.push(labelled(t('ui.designer.editor.resultDisplay'), shownSel));
       }
 
       const privSel = el('select', {

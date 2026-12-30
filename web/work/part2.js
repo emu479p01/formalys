@@ -42,7 +42,7 @@ import {
   createFunctionInputs,
   functionErrorBanner,
   loadFunctionContract,
-  renderFunctionResult,
+  functionDoneNodes,
 } from './functionInputs.js';
 
 /**
@@ -1070,8 +1070,9 @@ export function renderActionPage({ functionName, tables = [], enums = [] }) {
       try {
         const result = await inputs.run(body);
         clearNode(statusHost);
-        statusHost.appendChild(renderBanner({ type: 'success', text: t('ui.work.part2.actionDone') }));
-        resultHost.appendChild(renderFunctionResult(result));
+        const [banner, details] = functionDoneNodes(result);
+        statusHost.appendChild(banner);
+        if (details) resultHost.appendChild(details);
       } catch (err) {
         clearNode(statusHost);
         statusHost.appendChild(functionErrorBanner(err));

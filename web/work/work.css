@@ -844,6 +844,11 @@
   overflow-wrap: anywhere;
 }
 
+.action-result pre {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
 .attachment-preview-img {
   display: block;
   max-width: 100%;
