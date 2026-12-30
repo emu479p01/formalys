@@ -285,3 +285,17 @@ async fn a_new_token_needs_a_recent_password_sign_in() {
         .await;
     assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.text());
 }
+
+#[tokio::test]
+async fn expired_tokens_do_not_count_toward_the_limit() {
+    let h = erp().await;
+    h.sql(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)
+         INSERT INTO FW_ViewToken(name, tokenHash, account_id, createdBy, expiresAt)
+         SELECT 'old', randomblob(32), 1, 'owner@example.test', 1 FROM n",
+    );
+    token(&h).await;
+    h.sql("UPDATE FW_ViewToken SET expiresAt=NULL");
+    let full = create(&h, json!({"name":"n","views":["ERP_CustomerSalesView"]})).await;
+    assert_eq!(full.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
