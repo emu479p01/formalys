@@ -38,6 +38,7 @@ pub use registry::{ApplyHook, HookRefusal, Registry};
 pub use report_layout::{ReportLayoutDiagnostic, validate_report_layout};
 pub(crate) use schema::document as schema_document;
 pub use schema::{validate_artifact, validate_change_set};
+pub(crate) use store::{Applied, Prepared, Workspace, read_workspace, workspace_stamp};
 pub use store::{ApplyError, History, MetaStore, PackageOrigin, PreviewError, history, store_for};
 pub use types::*;
 pub use validate::{build_registry, preview_registry};

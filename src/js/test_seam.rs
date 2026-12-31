@@ -44,12 +44,30 @@ pub fn on_check(state_dir: &std::path::Path, hook: impl Fn() + Send + Sync + 'st
     hooks.push((state_dir.to_path_buf(), std::sync::Arc::new(hook)));
 }
 
+static NO_WORKER: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// From now on no worker is there for a check that this instance makes off the
+/// database lock.
+pub fn no_worker(state_dir: &std::path::Path) {
+    let mut dirs = NO_WORKER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    dirs.push(state_dir.to_path_buf());
+}
+
+pub(crate) fn has_no_worker(state_dir: &std::path::Path) -> bool {
+    let dirs = NO_WORKER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    dirs.iter().any(|dir| dir == state_dir)
+}
+
 pub(crate) fn during_check(state_dir: &std::path::Path) {
     let hook = CHECKS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
-        .find(|(dir, _)| dir == state_dir)
+        .rfind(|(dir, _)| dir == state_dir)
         .map(|(_, hook)| hook.clone());
     if let Some(hook) = hook {
         hook();

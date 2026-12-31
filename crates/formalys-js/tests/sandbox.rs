@@ -978,6 +978,97 @@ fn a_function_expression_is_a_value_that_can_be_divided() {
 }
 
 #[test]
+fn a_class_expression_is_a_value_that_can_be_divided() {
+    for code in [
+        "return class {} / process / 2;",
+        "const C = class {} / process / 1;",
+        "const C = class Named { m() {} } / process / 1;",
+        "return (class {} / process / 2);",
+        "return [1, class {} / process / 2];",
+        "const f = () => class {} / process / 2;",
+        "return args ? class {} / process / 2 : 1;",
+        "return args ? 1 : class {} / process / 2;",
+        "const o = { a: class {} / process / 1 };",
+        "return class extends Object {} / process / 2;",
+        "return class extends mix(Object, {}) {} / process / 2;",
+        "return class extends { a: Object }.a {} / process / 2;",
+        "return class extends class {} {} / process / 2;",
+        "return class extends class Base {} { m() {} } / process / 2;",
+        "return class extends function () {} {} / process / 2;",
+        "return class { static x = class {} / process / 1 };",
+        "class A { m() { return class {} / process / 1; } }",
+        "return class { class() {} } / process / 2;",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("line 1: process"),
+            "{code}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_regular_expression_may_follow_a_class_declaration() {
+    for code in [
+        "class A {}\n/process/.test('x');",
+        "class A {} /process/.test('x');",
+        "class A extends Object {}\n/process/.test('x');",
+        "class A extends class {} {}\n/process/.test('x');",
+        "class A extends { a: Object }.a {}\n/process/.test('x');",
+        "const a = 1\nclass A {}\n/process/.test('x');",
+        "switch (args) { case 1: class A {}\n/process/.test('x'); }",
+        "return\nclass A {}\n/process/.test('x');",
+        "if (args) { class A {} /process/.test('x'); }",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+}
+
+#[test]
+fn a_member_of_a_class_or_object_may_be_named_like_a_reserved_word() {
+    for code in [
+        "class A extends class {} { process() {} }",
+        "class A extends { fetch() {} }.constructor { process() {} }",
+        "const o = { class: 1, f() { return 2; } };",
+        "const o = { class() { return 1; } };",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+    // A member named `class` opens no class: the value after it is an object.
+    let code = "class A { class = { process } }";
+    let (_, errors) = load_errors(code);
+    assert!(
+        errors.len() == 1 && errors[0].contains("line 1: process"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn extends_is_a_keyword_only_where_a_class_extends_another() {
+    for code in [
+        "class C { extends\nprocess\n}",
+        "class C { static extends\nprocess\n}",
+        "class C { a; extends\nprocess() {} }",
+        "const o = { extends: 1 }; class C extends Object { extends\nprocess\n}",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+    for code in [
+        "return class\nextends { a: Object }.a {} / process / 2;",
+        "return class Named\nextends function () {} {} / process / 2;",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("process"),
+            "{code}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn a_line_after_break_or_continue_may_start_with_a_regular_expression() {
     for code in [
         "for (;;) { break\n/process/.test('x'); }",

@@ -55,8 +55,7 @@ struct StoredPreview {
     id: String,
     account_id: i64,
     expires_at: Instant,
-    change_set: Value,
-    preview: ChangeSetPreview,
+    body: Arc<(Value, ChangeSetPreview)>,
 }
 
 /// Process-local metadata state for one instance.
@@ -166,8 +165,7 @@ impl MetaStore {
             id: id.clone(),
             account_id,
             expires_at: Instant::now() + PREVIEW_TTL,
-            change_set,
-            preview,
+            body: Arc::new((change_set, preview)),
             package,
         });
         (id, iso8601(expires_unix))
@@ -187,7 +185,7 @@ impl MetaStore {
             return Err(PreviewError::Foreign);
         }
         let item = previews.remove(index);
-        Ok((item.change_set, item.preview))
+        Ok(Arc::unwrap_or_clone(item.body))
     }
 
     pub fn peek_preview(
@@ -195,6 +193,16 @@ impl MetaStore {
         preview_id: &str,
         account_id: i64,
     ) -> Result<(Value, ChangeSetPreview), PreviewError> {
+        self.shared_preview(preview_id, account_id)
+            .map(Arc::unwrap_or_clone)
+    }
+
+    /// [`Self::peek_preview`] without a copy of the change set and candidate.
+    pub(crate) fn shared_preview(
+        &self,
+        preview_id: &str,
+        account_id: i64,
+    ) -> Result<Arc<(Value, ChangeSetPreview)>, PreviewError> {
         let mut previews = self.previews.lock().unwrap_or_else(|err| err.into_inner());
         Self::prune(&mut previews);
         let Some(item) = previews.iter().find(|item| item.id == preview_id) else {
@@ -203,7 +211,7 @@ impl MetaStore {
         if item.account_id != account_id {
             return Err(PreviewError::Foreign);
         }
-        Ok((item.change_set.clone(), item.preview.clone()))
+        Ok(item.body.clone())
     }
 
     /// The package behind one of this account's previews, if any.
@@ -284,11 +292,7 @@ impl MetaStore {
             return Err(ApplyError::StaleRevision);
         }
         if before.revision() != preview.workspace_revision {
-            before = if stored.is_empty() {
-                Arc::new(Registry::empty())
-            } else {
-                Arc::new(build_registry(&stored).map_err(ApplyError::Registry)?)
-            };
+            before = registry_of(&stored)?;
         }
         // A request that checks outside the lock has its outcome ready, or stops
         // here with nothing written and comes back.
@@ -303,41 +307,115 @@ impl MetaStore {
             }
             None => crate::js::worker::validate_publication(&after),
         };
-        checked.map_err(|error| match error {
-            PublicationError::Refused(errors) => ApplyError::Script(
-                errors
-                    .into_iter()
-                    .next()
-                    .map(|first| first.error)
-                    .unwrap_or_default(),
-            ),
-            PublicationError::Unavailable => ApplyError::ScriptUnavailable,
-        })?;
-        persist_artifacts(&tx, &preview.candidate_artifacts).map_err(ApplyError::Database)?;
+        checked.map_err(refused_publication)?;
+        let applied = Applied {
+            account_id,
+            source,
+            change_set,
+            preview,
+        };
+        let writes = Writes::new(&applied);
+        self.write(tx, &stored, &before, after, &applied, writes, finish)
+    }
+
+    /// Everything of an apply that takes time, without the database lock: the
+    /// registries, the script check and the rows to write. `workspace` was read
+    /// in one piece and its revision is the one the preview was made from.
+    pub(crate) fn prepare_apply(
+        &self,
+        workspace: Workspace,
+        applied: &Applied<'_>,
+        checks: &mut ScriptChecks,
+    ) -> Result<Prepared, ApplyError> {
+        let preview = applied.preview;
+        let Workspace { stamp, artifacts } = workspace;
+        if super::changeset::metadata_revision(&artifacts) != preview.workspace_revision {
+            return Err(ApplyError::StaleRevision);
+        }
+        let mut before = self.snapshot();
+        if before.revision() != preview.workspace_revision {
+            before = registry_of(&artifacts)?;
+        }
+        let after = build_registry(&preview.candidate_artifacts).map_err(ApplyError::Registry)?;
+        checks
+            .publication(&preview.candidate_artifacts)
+            .ok_or(ApplyError::ScriptPending)?
+            .map_err(refused_publication)?;
+        let writes = Writes::new(applied);
+        Ok(Prepared {
+            stamp,
+            stored: artifacts,
+            before,
+            after,
+            writes,
+        })
+    }
+
+    /// The short part of a prepared apply. One IMMEDIATE transaction: the
+    /// workspace must still be the one that was prepared, then `allowed` reads
+    /// the writer's rights, then the change is stored.
+    pub(crate) fn commit_prepared(
+        &self,
+        db: &mut Connection,
+        prepared: Prepared,
+        applied: &Applied<'_>,
+        allowed: &dyn Fn(&Connection, &[Value], &Registry) -> bool,
+        finish: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+    ) -> Result<String, ApplyError> {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(ApplyError::Database)?;
+        if workspace_stamp(&tx).map_err(ApplyError::Database)? != prepared.stamp {
+            return Err(ApplyError::StaleRevision);
+        }
+        if !allowed(&tx, &prepared.stored, &prepared.after) {
+            return Err(ApplyError::Refused);
+        }
+        let Prepared {
+            stored,
+            before,
+            after,
+            writes,
+            ..
+        } = prepared;
+        self.write(tx, &stored, &before, after, applied, writes, finish)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write(
+        &self,
+        tx: Transaction<'_>,
+        stored: &[Value],
+        before: &Registry,
+        after: Registry,
+        applied: &Applied<'_>,
+        writes: Writes,
+        finish: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+    ) -> Result<String, ApplyError> {
+        let Applied {
+            account_id,
+            source,
+            change_set,
+            preview,
+        } = *applied;
+        let Writes {
+            rows,
+            payload,
+            result,
+        } = writes;
+        persist_artifacts(&tx, rows).map_err(ApplyError::Database)?;
         crate::js::function_token::drop_missing(&tx, &after).map_err(ApplyError::Database)?;
         record_orphans(&tx, preview).map_err(ApplyError::Database)?;
         {
             let hooks = self.hooks.lock().unwrap_or_else(|err| err.into_inner());
             for hook in hooks.iter() {
-                hook.apply(&tx, &before, &after).map_err(ApplyError::Hook)?;
+                hook.apply(&tx, before, &after).map_err(ApplyError::Hook)?;
             }
         }
-        // AI proposals already retain the change set in the separately authorized
-        // inbox. Keep user-supplied text and code out of shared audit records.
         let ai = source == "ai";
         let description = (!ai)
             .then(|| change_set.get("description").and_then(Value::as_str))
             .flatten();
-        let payload = if ai {
-            "{}".into()
-        } else {
-            redact_audit_payload(change_set).to_string()
-        };
-        let result = if ai {
-            serde_json::json!({"operations": preview.diff.len()})
-        } else {
-            serde_json::json!({"diff": preview.diff, "schemaEffects": preview.schema_effects})
-        };
         tx.execute(
             "INSERT INTO FW_ChangeSetAudit(account_id, source, base_revision, next_revision, description, change_set_json, result_json)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -348,7 +426,7 @@ impl MetaStore {
                 preview.next_revision,
                 description,
                 payload,
-                result.to_string(),
+                result,
             ],
         )
         .map_err(ApplyError::Database)?;
@@ -367,10 +445,10 @@ impl MetaStore {
         .map_err(ApplyError::Database)?;
         finish(&tx).map_err(ApplyError::Database)?;
         // A coordinated approval is already reviewed by this point.
-        drop_app_access(&tx, &stored, &preview.candidate_artifacts, account_id)
+        drop_app_access(&tx, stored, &preview.candidate_artifacts, account_id)
             .map_err(ApplyError::Database)?;
         drop_replaced_app_history(&tx, change_set).map_err(ApplyError::Database)?;
-        crate::ai::data::store::revoke_replaced(&tx, &stored, change_set)
+        crate::ai::data::store::revoke_replaced(&tx, stored, change_set)
             .map_err(ApplyError::Database)?;
         crate::ai::data::store::prune(&tx, &after).map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
@@ -379,6 +457,113 @@ impl MetaStore {
         crate::js::worker::warm(&after);
         self.loaded.store(true, Ordering::SeqCst);
         Ok(preview.next_revision.clone())
+    }
+}
+
+/// The stored artifacts and the revision counter they were read at. Only
+/// [`MetaStore`] writes artifacts, and every write moves the counter in the same
+/// transaction, so an equal counter means an equal workspace.
+pub(crate) struct Workspace {
+    pub(crate) stamp: i64,
+    pub(crate) artifacts: Vec<Value>,
+}
+
+pub(crate) fn workspace_stamp(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("SELECT revision FROM FW_Revision WHERE id = 1", [], |row| {
+        row.get(0)
+    })
+}
+
+/// Reads both in one read transaction, which ends before the JSON is parsed so
+/// that writers do not wait for the parsing.
+pub(crate) fn read_workspace(db: &Connection) -> rusqlite::Result<Workspace> {
+    let tx = db.unchecked_transaction()?;
+    let stamp = workspace_stamp(&tx)?;
+    let texts = artifact_texts(&tx)?;
+    tx.commit()?;
+    Ok(Workspace {
+        stamp,
+        artifacts: parse_artifacts(texts)?,
+    })
+}
+
+/// A change that was made ready outside the lock.
+pub(crate) struct Prepared {
+    stamp: i64,
+    pub(crate) stored: Vec<Value>,
+    before: Arc<Registry>,
+    after: Registry,
+    writes: Writes,
+}
+
+impl Prepared {
+    pub(crate) fn stamp(&self) -> i64 {
+        self.stamp
+    }
+}
+
+/// The change an apply stores.
+pub(crate) struct Applied<'a> {
+    pub(crate) account_id: i64,
+    pub(crate) source: &'a str,
+    pub(crate) change_set: &'a Value,
+    pub(crate) preview: &'a ChangeSetPreview,
+}
+
+/// What an apply writes, made before the transaction.
+struct Writes {
+    rows: Rows,
+    payload: String,
+    result: String,
+}
+
+impl Writes {
+    fn new(applied: &Applied<'_>) -> Self {
+        let Applied {
+            source,
+            change_set,
+            preview,
+            ..
+        } = *applied;
+        // AI proposals already retain the change set in the separately authorized
+        // inbox. Keep user-supplied text and code out of shared audit records.
+        let ai = source == "ai";
+        let payload = if ai {
+            "{}".into()
+        } else {
+            redact_audit_payload(change_set).to_string()
+        };
+        let result = if ai {
+            serde_json::json!({"operations": preview.diff.len()})
+        } else {
+            serde_json::json!({"diff": preview.diff, "schemaEffects": preview.schema_effects})
+        };
+        Self {
+            rows: rows_of(&preview.candidate_artifacts),
+            payload,
+            result: result.to_string(),
+        }
+    }
+}
+
+fn registry_of(stored: &[Value]) -> Result<Arc<Registry>, ApplyError> {
+    Ok(Arc::new(if stored.is_empty() {
+        Registry::empty()
+    } else {
+        build_registry(stored).map_err(ApplyError::Registry)?
+    }))
+}
+
+fn refused_publication(error: PublicationError) -> ApplyError {
+    match error {
+        PublicationError::Refused(errors) => ApplyError::Script(
+            errors
+                .into_iter()
+                .next()
+                .map(|first| first.error)
+                .unwrap_or_default(),
+        ),
+        PublicationError::Unavailable => ApplyError::ScriptUnavailable,
     }
 }
 
@@ -453,61 +638,85 @@ pub fn history(db: &Connection) -> rusqlite::Result<History> {
 }
 
 fn load_artifacts(db: &Connection) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = db.prepare("SELECT json FROM FW_Artifact ORDER BY kind, name, app, model")?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-    let mut artifacts = Vec::new();
-    for row in rows {
-        let json = row?;
-        let value = serde_json::from_str(&json).map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                0,
-                rusqlite::types::Type::Text,
-                Box::new(error),
-            )
-        })?;
-        artifacts.push(value);
-    }
-    Ok(artifacts)
+    parse_artifacts(artifact_texts(db)?)
 }
 
-fn persist_artifacts(tx: &Transaction<'_>, artifacts: &[Value]) -> rusqlite::Result<()> {
-    let mut existing = tx.prepare("SELECT kind, name, app, model, json FROM FW_Artifact")?;
-    let stored: Vec<(String, String, String, String, String)> = existing
-        .query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
-        })?
-        .collect::<Result<_, _>>()?;
-    drop(existing);
-    let keep: Vec<ArtifactId> = artifacts.iter().filter_map(ArtifactId::of).collect();
-    for (kind, name, app, model, json) in stored {
-        if serde_json::from_str::<Value>(&json).is_err() {
-            continue;
-        }
-        if !keep
+fn artifact_texts(db: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = db.prepare("SELECT json FROM FW_Artifact ORDER BY kind, name, app, model")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    rows.collect()
+}
+
+fn parse_artifacts(texts: Vec<String>) -> rusqlite::Result<Vec<Value>> {
+    texts
+        .into_iter()
+        .map(|json| {
+            serde_json::from_str(&json).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The rows of the new artifacts, serialized before the transaction.
+struct Rows(Vec<(ArtifactId, Option<String>, String)>);
+
+fn rows_of(artifacts: &[Value]) -> Rows {
+    Rows(
+        artifacts
             .iter()
-            .any(|id| id.kind == kind && id.name == name && id.app == app && id.model == model)
-        {
-            tx.execute(
-                "DELETE FROM FW_Artifact WHERE kind = ?1 AND name = ?2 AND app = ?3 AND model = ?4",
-                params![kind, name, app, model],
-            )?;
+            .filter_map(|artifact| {
+                let layer = artifact
+                    .get("layer")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                Some((ArtifactId::of(artifact)?, layer, artifact.to_string()))
+            })
+            .collect(),
+    )
+}
+
+/// Makes the stored rows these ones. A row that already holds the same is left.
+fn persist_artifacts(tx: &Transaction<'_>, rows: Rows) -> rusqlite::Result<()> {
+    let mut wanted: HashMap<[String; 4], (Option<String>, String)> = rows
+        .0
+        .into_iter()
+        .map(|(id, layer, json)| ([id.kind, id.name, id.app, id.model], (layer, json)))
+        .collect();
+    let mut removed = Vec::new();
+    {
+        let mut stored =
+            tx.prepare("SELECT kind, name, app, model, layer, json FROM FW_Artifact")?;
+        let mut stored = stored.query([])?;
+        while let Some(row) = stored.next()? {
+            let key: [String; 4] = [row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?];
+            match wanted.get(&key) {
+                None => removed.push(key),
+                Some((layer, json)) => {
+                    if row.get::<_, Option<String>>(4)? == *layer
+                        && row.get_ref(5)?.as_str()? == json
+                    {
+                        wanted.remove(&key);
+                    }
+                }
+            }
         }
     }
-    for artifact in artifacts {
-        let Some(id) = ArtifactId::of(artifact) else {
-            continue;
-        };
-        let layer = artifact.get("layer").and_then(Value::as_str);
+    for [kind, name, app, model] in removed {
+        tx.execute(
+            "DELETE FROM FW_Artifact WHERE kind = ?1 AND name = ?2 AND app = ?3 AND model = ?4",
+            params![kind, name, app, model],
+        )?;
+    }
+    for ([kind, name, app, model], (layer, json)) in wanted {
         tx.execute(
             "INSERT INTO FW_Artifact(kind, name, app, model, layer, json) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(kind, name, app, model) DO UPDATE SET layer=excluded.layer, json=excluded.json",
-            params![id.kind, id.name, id.app, id.model, layer, artifact.to_string()],
+            params![kind, name, app, model, layer, json],
         )?;
     }
     Ok(())
@@ -778,4 +987,41 @@ fn getrandom_u128() -> u128 {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("preview id");
     u128::from_le_bytes(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A prepared apply trusts `FW_Revision` to say whether the artifacts moved.
+    /// That holds while this file is the only one that writes them.
+    #[test]
+    fn only_this_file_writes_artifacts() {
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if [
+                    "INTO FW_Artifact(",
+                    "INTO FW_Artifact ",
+                    "UPDATE FW_Artifact ",
+                    "DELETE FROM FW_Artifact ",
+                ]
+                .iter()
+                .any(|write| flat.contains(write))
+                {
+                    found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert_eq!(found, ["store.rs"]);
+    }
 }

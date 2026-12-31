@@ -266,10 +266,19 @@ pub(super) fn still_signed_in(
     if checks.first_pass() {
         return Ok(());
     }
+    signed_in_now(db, caller, session.map(|value| &value.0))
+}
+
+/// The account, its session and the owner row, read again.
+pub(super) fn signed_in_now(
+    db: &Connection,
+    caller: &Caller,
+    session: Option<&SessionBinding>,
+) -> ApiResult<()> {
     if !crate::access::account_enabled(db, caller.account_id) {
         return Err(ApiError::unauthenticated());
     }
-    crate::auth::still_signed_in(db, caller, session.map(|value| &value.0))?;
+    crate::auth::still_signed_in(db, caller, session)?;
     if caller.is_owner && !crate::auth::store::is_owner(db, caller.account_id)? {
         return Err(ApiError::forbidden());
     }
@@ -289,7 +298,7 @@ fn audit_designer(
     )
 }
 
-struct DesignerRead {
+pub(super) struct DesignerRead {
     owner: bool,
     customize: HashSet<String>,
     references: HashSet<String>,
@@ -1272,12 +1281,29 @@ async fn validate_change_set(
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let db_state = state.clone();
-    checked(&state, move |db, checks| {
-        let mut caller = caller.clone();
-        still_signed_in(db, &mut caller, session.as_ref(), checks)?;
-        preview_for(&db_state, db, &caller, body.clone(), None, checks)
-    })
-    .await
+    let who = caller.clone();
+    let keep_state = state.clone();
+    state
+        .beside(
+            move |db| {
+                let mut seen = Seen::default();
+                let drafted = (|| {
+                    require_designer_with(&db_state, db, &who, change_of(None))?;
+                    let workspace = meta::read_workspace(db)?;
+                    seen = saw(&db_state, db, &who, workspace.stamp)?;
+                    let mut checks = ScriptChecks::unlocked(&db_state.instance.state_dir);
+                    draft_preview(&db_state, db, &who, body, workspace, None, &mut checks)
+                })();
+                Ok((seen, drafted))
+            },
+            move |db, (seen, drafted)| {
+                let session = session.as_ref().map(|value| &value.0);
+                let drafted = settle(&keep_state, db, &caller, session, seen, drafted)?;
+                let (status, value, _) = keep_preview(&keep_state, db, &caller, session, drafted)?;
+                Ok((status, value))
+            },
+        )
+        .await
 }
 
 /// A change of code, or a removal, of a function that holds named encrypted
@@ -1319,20 +1345,41 @@ pub(super) fn mark_secret_functions(
     Ok(())
 }
 
-/// Preview a change set and remember it for this account. A package import
-/// comes with its `package`: its rights and risks follow from that argument,
-/// which only the import route sets, never from the change set itself.
-pub(super) fn preview_for(
+/// A preview that is made and not yet remembered.
+pub(super) struct Drafted {
+    stamp: i64,
+    stored: Vec<Value>,
+    body: Value,
+    preview: meta::ChangeSetPreview,
+    package: Option<meta::PackageOrigin>,
+    read: DesignerRead,
+}
+
+fn stale_preview() -> ApiError {
+    ApiError::conflict(
+        "stale_revision",
+        "Workspace changed; validate the change set again",
+    )
+}
+
+/// Preview a change set against one reading of the workspace, without the
+/// database lock. A package import comes with its `package`: its rights and risks
+/// follow from that argument, which only the import route sets, never from the
+/// change set itself.
+pub(super) fn draft_preview(
     db_state: &AppState,
     db: &mut Connection,
     caller: &Caller,
     mut body: Value,
+    workspace: meta::Workspace,
     package: Option<meta::PackageOrigin>,
     checks: &mut ScriptChecks,
-) -> ApiResult<(StatusCode, Json<Value>)> {
+) -> ApiResult<Drafted> {
     let change = change_of(package.as_ref());
-    require_designer_with(db_state, db, caller, change)?;
-    let stored = store(db_state).load(db)?;
+    let meta::Workspace {
+        stamp,
+        artifacts: stored,
+    } = workspace;
     let allow_scripts =
         package.is_some() || body.get("source").and_then(Value::as_str) == Some("designer");
     let registry = load_registry(db_state, db, caller)?;
@@ -1352,18 +1399,124 @@ pub(super) fn preview_for(
         false,
     )?;
     check_scripts(caller, &read, &mut preview, checks)?;
-    if !preview.valid {
-        return Ok((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::to_value(&preview).unwrap()),
-        ));
+    Ok(Drafted {
+        stamp,
+        stored,
+        body,
+        preview,
+        package,
+        read,
+    })
+}
+
+/// What the unlocked step of a request read, for the short step that ends it.
+#[derive(Default)]
+pub(super) struct Seen {
+    stamp: Option<i64>,
+    /// The apps a limited reader could see; the owner sees all.
+    read: Option<DesignerRead>,
+}
+
+pub(super) fn saw(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    stamp: i64,
+) -> ApiResult<Seen> {
+    let read = if caller.is_owner {
+        None
+    } else {
+        let registry = load_registry(state, db, caller)?;
+        Some(caller_scope(state, db, caller, &registry))
+    };
+    Ok(Seen {
+        stamp: Some(stamp),
+        read,
+    })
+}
+
+/// An error of the unlocked step is told only after the session, the account,
+/// the rights and the workspace were read again, under the database lock.
+pub(super) fn settle<T>(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    session: Option<&SessionBinding>,
+    seen: Seen,
+    result: ApiResult<T>,
+) -> ApiResult<T> {
+    let error = match result {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    signed_in_now(db, caller, session)?;
+    let Some(stamp) = seen.stamp else {
+        return Err(error);
+    };
+    if meta::workspace_stamp(db)? != stamp {
+        return Err(stale_preview());
     }
-    let (preview_id, expires_at) =
-        store(db_state).remember_preview(caller.account_id, body, preview.clone(), package);
+    if let Some(read) = seen.read {
+        require_designer_read(state, db, caller)?;
+        let registry = load_registry(state, db, caller)?;
+        let now = caller_scope(state, db, caller, &registry);
+        if now.customize != read.customize || now.references != read.references {
+            return Err(refusal(db, caller, None));
+        }
+    }
+    Err(error)
+}
+
+/// The short end of a preview, under the database lock: the person is still
+/// signed in with the same rights and the workspace is the one that was read.
+/// Returns that workspace too.
+pub(super) fn keep_preview(
+    db_state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    session: Option<&SessionBinding>,
+    drafted: Drafted,
+) -> ApiResult<(StatusCode, Json<Value>, Vec<Value>)> {
+    let Drafted {
+        stamp,
+        stored,
+        body,
+        preview,
+        package,
+        read,
+    } = drafted;
+    signed_in_now(db, caller, session)?;
+    let change = change_of(package.as_ref());
+    if !caller.is_owner
+        && !stored.iter().any(|artifact| {
+            may_change(db_state, db, caller, &artifact_app(artifact), false, change)
+        })
+    {
+        return Err(refusal(db, caller, None));
+    }
+    if meta::workspace_stamp(db)? != stamp {
+        return Err(stale_preview());
+    }
+    if !caller.is_owner {
+        let registry = load_registry(db_state, db, caller)?;
+        let now = caller_scope(db_state, db, caller, &registry);
+        if now.customize != read.customize || now.references != read.references {
+            return Err(refusal(db, caller, None));
+        }
+        for operation in body["operations"].as_array().into_iter().flatten() {
+            assert_change_operation(db_state, db, caller, operation, &stored, change, false)?;
+        }
+    }
+    if !preview.valid {
+        let value = serde_json::to_value(&preview).unwrap();
+        return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(value), stored));
+    }
     let mut value = serde_json::to_value(&preview).unwrap();
+    let (preview_id, expires_at) =
+        store(db_state).remember_preview(caller.account_id, body, preview, package);
     value["previewId"] = json!(preview_id);
     value["expiresAt"] = json!(expires_at);
-    Ok((StatusCode::OK, Json(value)))
+    Ok((StatusCode::OK, Json(value), stored))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1491,6 +1644,42 @@ struct ApplyBody {
     confirm_high_risk: Option<bool>,
 }
 
+/// A confirmation that is ready to be written.
+struct Confirmed {
+    preview_id: String,
+    body: Arc<(Value, meta::ChangeSetPreview)>,
+    /// The preview derived again, if other apps changed since it was made.
+    fresh: Option<meta::ChangeSetPreview>,
+    package: Option<meta::PackageOrigin>,
+    source: String,
+    prepared: meta::Prepared,
+}
+
+impl Confirmed {
+    fn preview(&self) -> &meta::ChangeSetPreview {
+        self.fresh.as_ref().unwrap_or(&self.body.1)
+    }
+}
+
+fn preview_expired() -> ApiError {
+    ApiError::new(
+        StatusCode::GONE,
+        "preview_expired",
+        "Preview expired; validate the change set again",
+    )
+}
+
+fn apply_refusal(db: &Connection, caller: &Caller, error: meta::ApplyError) -> ApiError {
+    match error {
+        meta::ApplyError::StaleRevision => stale_preview(),
+        meta::ApplyError::Refused => refusal(db, caller, None),
+        meta::ApplyError::Script(message) => apply_script_refused(caller, message),
+        meta::ApplyError::ScriptUnavailable => script_unavailable(),
+        meta::ApplyError::ScriptPending => pending(),
+        _ => ApiError::internal(),
+    }
+}
+
 async fn apply_change_set(
     State(state): State<AppState>,
     caller: Caller,
@@ -1498,125 +1687,221 @@ async fn apply_change_set(
     Json(body): Json<ApplyBody>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
-    checked(&state, move |db, checks| {
-        let mut caller = caller.clone();
-        still_signed_in(db, &mut caller, session.as_ref(), checks)?;
-        if body.confirmation != Some(true) {
-            return Err(ApiError::invalid(
-                "confirmation",
-                "Human confirmation is required",
-            ));
-        }
-        let preview_id = body.preview_id.clone().unwrap_or_default();
-        let (change_set, preview) =
-            match store(&db_state).peek_preview(&preview_id, caller.account_id) {
-                Ok(value) => value,
-                Err(error) => {
-                    // Another account's preview looks like a missing one.
-                    if matches!(error, PreviewError::Foreign) {
-                        let _ = refusal(db, &caller, None);
-                    }
-                    return Err(ApiError::new(
-                        StatusCode::GONE,
-                        "preview_expired",
-                        "Preview expired; validate the change set again",
-                    ));
-                }
-            };
-        if preview.diff.iter().any(|item| item.high_risk == Some(true))
-            && body.confirm_high_risk != Some(true)
-        {
-            return Err(ApiError::invalid(
-                "high_risk",
-                "High-risk changes require separate confirmation",
-            ));
-        }
-        let package = store(&db_state).package_origin(&preview_id, caller.account_id);
-        let change = change_of(package.as_ref());
-        let stored = store(&db_state).load(db)?;
-        let registry = load_registry(&db_state, db, &caller)?;
-        let read = read_once(&db_state, db, &caller, &registry, checks)?;
-        let stale = || {
-            ApiError::conflict(
-                "stale_revision",
-                "Workspace changed; validate the change set again",
-            )
-        };
-        // Any change to the workspace invalidates the preview. A change that only
-        // touches apps the caller may not customize does not: the candidate is
-        // derived again from what is stored now, and refused only if the caller's
-        // own revision moved.
-        let preview = if metadata_revision(&stored) == preview.workspace_revision {
-            preview
-        } else {
-            let allow_scripts = package.is_some()
-                || change_set.get("source").and_then(Value::as_str) == Some("designer");
-            let fresh =
-                preview_change_set_scoped(&stored, &change_set, allow_scripts, &|artifact| {
-                    read.visible(artifact)
-                });
-            if !fresh.valid || fresh.base_revision != preview.base_revision {
-                return Err(stale());
+    let who = caller.clone();
+    let commit_state = state.clone();
+    state
+        .beside(
+            move |db| {
+                let mut seen = Seen::default();
+                let confirmed = confirm_beside(&db_state, db, &who, body, &mut seen);
+                Ok((seen, confirmed))
+            },
+            move |db, (seen, confirmed)| {
+                let session = session.as_ref().map(|value| &value.0);
+                let confirmed = settle(&commit_state, db, &caller, session, seen, confirmed)?;
+                commit_confirmed(&commit_state, db, &caller, session, confirmed)
+            },
+        )
+        .await
+}
+
+/// Everything of a confirmation that takes time. Nothing is stored yet.
+fn confirm_beside(
+    db_state: &AppState,
+    db: &mut Connection,
+    caller: &Caller,
+    body: ApplyBody,
+    seen: &mut Seen,
+) -> ApiResult<Confirmed> {
+    if body.confirmation != Some(true) {
+        return Err(ApiError::invalid(
+            "confirmation",
+            "Human confirmation is required",
+        ));
+    }
+    let preview_id = body.preview_id.unwrap_or_default();
+    let shared = match store(db_state).shared_preview(&preview_id, caller.account_id) {
+        Ok(value) => value,
+        Err(error) => {
+            // Another account's preview looks like a missing one.
+            if matches!(error, PreviewError::Foreign) {
+                let _ = refusal(db, caller, None);
             }
-            fresh
-        };
-        if owner_only_diff(&stored, &preview.candidate_artifacts) && !caller.is_owner {
-            return Err(refusal(db, &caller, None));
+            return Err(preview_expired());
         }
-        if let Some(operations) = change_set.get("operations").and_then(Value::as_array) {
-            for operation in operations {
-                assert_change_operation(&db_state, db, &caller, operation, &stored, change, false)?;
+    };
+    let (change_set, preview) = &*shared;
+    if preview.diff.iter().any(|item| item.high_risk == Some(true))
+        && body.confirm_high_risk != Some(true)
+    {
+        return Err(ApiError::invalid(
+            "high_risk",
+            "High-risk changes require separate confirmation",
+        ));
+    }
+    let package = store(db_state).package_origin(&preview_id, caller.account_id);
+    let change = change_of(package.as_ref());
+    let workspace = meta::read_workspace(db)?;
+    *seen = saw(db_state, db, caller, workspace.stamp)?;
+    let stored = &workspace.artifacts;
+    let registry = load_registry(db_state, db, caller)?;
+    let mut checks = ScriptChecks::unlocked(&db_state.instance.state_dir);
+    let read = read_once(db_state, db, caller, &registry, &checks)?;
+    // Any change to the workspace invalidates the preview. A change that only
+    // touches apps the caller may not customize does not: the candidate is
+    // derived again from what is stored now, and refused only if the caller's
+    // own revision moved.
+    let fresh = if metadata_revision(stored) == preview.workspace_revision {
+        None
+    } else {
+        let allow_scripts = package.is_some()
+            || change_set.get("source").and_then(Value::as_str) == Some("designer");
+        let fresh = preview_change_set_scoped(stored, change_set, allow_scripts, &|artifact| {
+            read.visible(artifact)
+        });
+        if !fresh.valid || fresh.base_revision != preview.base_revision {
+            return Err(stale_preview());
+        }
+        Some(fresh)
+    };
+    let preview = fresh.as_ref().unwrap_or(preview);
+    if owner_only_diff(stored, &preview.candidate_artifacts) && !caller.is_owner {
+        return Err(refusal(db, caller, None));
+    }
+    assert_operations(db_state, db, caller, change_set, stored, change)?;
+    let after = &preview.candidate_artifacts;
+    if !still_allowed(db_state, db, caller, stored, after, change) {
+        return Err(refusal(db, caller, None));
+    }
+    // The audit says "package" only for a preview the server built from one.
+    let source = match change_set.get("source").and_then(Value::as_str) {
+        _ if package.is_some() => "package",
+        None | Some("ai") => "designer",
+        Some(other) => other,
+    }
+    .to_string();
+    let applied = meta::Applied {
+        account_id: caller.account_id,
+        source: &source,
+        change_set,
+        preview,
+    };
+    let prepared = store(db_state)
+        .prepare_apply(workspace, &applied, &mut checks)
+        .map_err(|error| apply_refusal(db, caller, error))?;
+    Ok(Confirmed {
+        preview_id,
+        fresh,
+        package,
+        source,
+        prepared,
+        body: shared,
+    })
+}
+
+fn assert_operations(
+    state: &AppState,
+    db: &Connection,
+    caller: &Caller,
+    change_set: &Value,
+    stored: &[Value],
+    change: DesignChange,
+) -> ApiResult<()> {
+    for operation in change_set["operations"].as_array().into_iter().flatten() {
+        assert_change_operation(state, db, caller, operation, stored, change, false)?;
+    }
+    Ok(())
+}
+
+/// The short part, under the database lock.
+fn commit_confirmed(
+    db_state: &AppState,
+    db: &mut Connection,
+    caller: &Caller,
+    session: Option<&SessionBinding>,
+    confirmed: Confirmed,
+) -> ApiResult<Json<Value>> {
+    signed_in_now(db, caller, session)?;
+    // A preview applies once.
+    if store(db_state)
+        .shared_preview(&confirmed.preview_id, caller.account_id)
+        .is_err()
+    {
+        return Err(preview_expired());
+    }
+    if meta::workspace_stamp(db)? != confirmed.prepared.stamp() {
+        return Err(stale_preview());
+    }
+    let change = change_of(confirmed.package.as_ref());
+    let change_set = &confirmed.body.0;
+    assert_operations(
+        db_state,
+        db,
+        caller,
+        change_set,
+        &confirmed.prepared.stored,
+        change,
+    )?;
+    seam::run(&db_state.instance.state_dir, "designer", db);
+    let diff = json!(confirmed.preview().diff);
+    let Confirmed {
+        preview_id,
+        body,
+        fresh,
+        package,
+        source,
+        prepared,
+    } = confirmed;
+    let preview = fresh.as_ref().unwrap_or(&body.1);
+    let applied = meta::Applied {
+        account_id: caller.account_id,
+        source: &source,
+        change_set: &body.0,
+        preview,
+    };
+    let lost = std::cell::RefCell::new(None);
+    let revision = store(db_state).commit_prepared(
+        db,
+        prepared,
+        &applied,
+        &|tx, stored, _| {
+            let after = &preview.candidate_artifacts;
+            if !still_allowed(db_state, tx, caller, stored, after, change) {
+                return false;
             }
+            let signed_in = signed_in_now(tx, caller, session);
+            signed_in
+                .map_err(|error| *lost.borrow_mut() = Some(error))
+                .is_ok()
+        },
+        |_| Ok(()),
+    );
+    let revision = match revision {
+        Ok(revision) => revision,
+        Err(error) => {
+            return Err(match lost.into_inner() {
+                Some(lost) => lost,
+                None => apply_refusal(db, caller, error),
+            });
         }
-        // The audit says "package" only for a preview the server built from one.
-        let source = match change_set.get("source").and_then(Value::as_str) {
-            _ if package.is_some() => "package",
-            None | Some("ai") => "designer",
-            Some(other) => other,
-        };
-        seam::run(&db_state.instance.state_dir, "designer", db);
-        let applied = store(&db_state).apply_checked_with(
+    };
+    store(db_state).drop_preview(&preview_id);
+    if let Some(package) = &package {
+        meta::license::record_package_audit(
             db,
             caller.account_id,
-            source,
-            &change_set,
-            &preview,
-            &|tx, stored| {
-                let after = &preview.candidate_artifacts;
-                still_allowed(&db_state, tx, &caller, stored, after, change)
-            },
-            Some(checks),
-            |_| Ok(()),
+            "metadata.import",
+            &package.app,
+            &package.models,
+            &package.checksum,
+            "success",
         );
-        match applied {
-            Ok(revision) => {
-                store(&db_state).drop_preview(&preview_id);
-                if let Some(package) = &package {
-                    meta::license::record_package_audit(
-                        db,
-                        caller.account_id,
-                        "metadata.import",
-                        &package.app,
-                        &package.models,
-                        &package.checksum,
-                        "success",
-                    );
-                }
-                Ok(Json(json!({
-                    "ok": true,
-                    "revision": revision,
-                    "diff": preview.diff,
-                })))
-            }
-            Err(meta::ApplyError::StaleRevision) => Err(stale()),
-            Err(meta::ApplyError::Refused) => Err(refusal(db, &caller, None)),
-            Err(meta::ApplyError::Script(message)) => Err(apply_script_refused(&caller, message)),
-            Err(meta::ApplyError::ScriptUnavailable) => Err(script_unavailable()),
-            Err(meta::ApplyError::ScriptPending) => Err(pending()),
-            Err(_) => Err(ApiError::internal()),
-        }
-    })
-    .await
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "revision": revision,
+        "diff": diff,
+    })))
 }
 
 async fn create_artifact(
@@ -2425,7 +2710,7 @@ fn schema_effects(before: &[Value], after: &[Value]) -> Vec<meta::SchemaEffect> 
     effects
 }
 
-fn script_unavailable() -> ApiError {
+pub(super) fn script_unavailable() -> ApiError {
     ApiError::new(
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         "script_check_unavailable",
@@ -2517,7 +2802,7 @@ fn check_scripts(
 
 /// A publication can fail on stored code of any app, so only the Master Admin hears
 /// which script and line that is.
-fn apply_script_refused(caller: &Caller, message: String) -> ApiError {
+pub(super) fn apply_script_refused(caller: &Caller, message: String) -> ApiError {
     script_refused(if caller.is_owner {
         message
     } else {
