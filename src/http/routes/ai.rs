@@ -711,9 +711,15 @@ async fn list_proposals(
                 let mut stale = pending
                     && proposal.preview.revision
                         != proposal_revision(&stored, &proposal.preview.apps);
+                let mut candidate = Vec::new();
                 let artifacts = if pending {
                     match live_proposal_preview(&context, db, caller, &proposal, &stored) {
-                        Ok(preview) => review_artifacts(&stored, &preview.candidate_artifacts),
+                        Ok(preview) => {
+                            let artifacts =
+                                review_artifacts(&stored, &preview.candidate_artifacts);
+                            candidate = preview.candidate_artifacts;
+                            artifacts
+                        }
                         Err(error) if error.status.is_server_error() => return Err(error),
                         Err(_) => {
                             stale = true;
@@ -730,10 +736,18 @@ async fn list_proposals(
                         && designer::function_fields_changed(
                             db,
                             &proposal.preview.public.diff,
+                            &stored,
+                            &candidate,
                             &proposal.preview.function_fields,
                         )?;
                 if pending && owner {
-                    designer::mark_secret_functions(db, &mut proposal.preview.public, true)?;
+                    proposal.preview.public.candidate_artifacts = candidate;
+                    designer::mark_secret_functions(
+                        db,
+                        &mut proposal.preview.public,
+                        &stored,
+                        true,
+                    )?;
                 }
                 let executable = if pending {
                     proposal.preview.executable_changes
@@ -923,6 +937,8 @@ async fn approve_proposal(
                             && designer::function_fields_changed(
                                 tx,
                                 &preview.diff,
+                                before,
+                                &preview.candidate_artifacts,
                                 &proposal.preview.function_fields,
                             )
                             .is_ok_and(|changed| {
