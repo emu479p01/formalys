@@ -44,6 +44,21 @@ pub fn on_check(state_dir: &std::path::Path, hook: impl Fn() + Send + Sync + 'st
     hooks.push((state_dir.to_path_buf(), std::sync::Arc::new(hook)));
 }
 
+static READY: Mutex<Vec<(std::path::PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+/// Runs `hook` each time a worker of this instance was loaded ahead of a write,
+/// before that write takes the database lock.
+pub fn on_ready(state_dir: &std::path::Path, hook: impl Fn() + Send + Sync + 'static) {
+    let mut hooks = READY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    hooks.push((state_dir.to_path_buf(), std::sync::Arc::new(hook)));
+}
+
+pub(crate) fn when_ready(state_dir: &std::path::Path) {
+    run(&READY, state_dir);
+}
+
 static NO_WORKER: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// From now on no worker is there for a check that this instance makes off the
@@ -63,7 +78,11 @@ pub(crate) fn has_no_worker(state_dir: &std::path::Path) -> bool {
 }
 
 pub(crate) fn during_check(state_dir: &std::path::Path) {
-    let hook = CHECKS
+    run(&CHECKS, state_dir);
+}
+
+fn run(hooks: &Mutex<Vec<(std::path::PathBuf, Hook)>>, state_dir: &std::path::Path) {
+    let hook = hooks
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()

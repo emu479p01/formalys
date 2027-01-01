@@ -8,6 +8,7 @@ mod http_service;
 pub(crate) mod idempotency;
 pub(crate) mod mail;
 pub(crate) mod params;
+pub(crate) mod ready;
 #[cfg(feature = "js-test-seam")]
 pub mod test_seam;
 pub(crate) mod worker;

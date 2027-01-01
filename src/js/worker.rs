@@ -1,6 +1,6 @@
 use crate::{meta::Registry, own_program};
 use formalys_js::{
-    LOAD_BYTES, Limits, LoadError, Prepared, Program, ScriptError, Worker, WorkerCommand,
+    LOAD_BYTES, Limits, Listens, LoadError, Prepared, Program, ScriptError, Worker, WorkerCommand,
 };
 use std::{
     ops::{Deref, DerefMut},
@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
+use tokio::sync::SemaphorePermit;
 
 /// Script code of one instance, every app together.
 const MAX_CODE_BYTES: usize = 100 << 20;
@@ -37,7 +38,9 @@ static CHECKS: AtomicUsize = AtomicUsize::new(0);
 /// keeps JavaScript globals from carrying caller data into another request.
 pub(crate) struct WorkerLease {
     worker: Worker,
-    _slot: Slot,
+    /// A worker loaded ahead of a write holds the turn of that write instead.
+    _slot: Option<Slot>,
+    _turn: Option<SemaphorePermit<'static>>,
 }
 
 impl Deref for WorkerLease {
@@ -122,6 +125,8 @@ pub(crate) struct ScriptCache {
     program: OnceLock<Result<Option<Arc<Prepared>>, ScriptError>>,
     spares: Mutex<Vec<Worker>>,
     filling: AtomicBool,
+    /// Known once a worker loaded all scripts.
+    listens: OnceLock<Listens>,
 }
 
 impl std::fmt::Debug for ScriptCache {
@@ -135,6 +140,20 @@ impl ScriptCache {
         self.spares
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// What the scripts of this revision listen to, if a load has told.
+    pub(crate) fn listens(&self) -> Option<&Listens> {
+        self.listens.get()
+    }
+
+    /// Only a worker that loaded everything tells.
+    fn learn(&self, worker: &Worker, errors: &[LoadError]) {
+        if errors.is_empty()
+            && let Some(listens) = worker.listens()
+        {
+            let _ = self.listens.set(listens.clone());
+        }
     }
 
     /// A worker that has loaded and never served a request.
@@ -164,6 +183,7 @@ impl ScriptCache {
                 if !errors.is_empty() {
                     break;
                 }
+                cache.learn(&worker, &errors);
                 cache.spares().push(worker);
             }
             if let Some(cache) = cache.upgrade() {
@@ -261,7 +281,23 @@ pub(crate) fn load(
     registry: &Registry,
     budget: Budget,
 ) -> Result<Option<WorkerLease>, ScriptError> {
-    match start(registry, budget)? {
+    loaded(start(registry, budget, None)?)
+}
+
+/// [`load`] before the request takes the database lock. It takes no slot: the
+/// caller's turn bounds these workers, and waiting for it holds no lock.
+pub(crate) fn load_ahead(
+    registry: &Registry,
+    budget: Budget,
+    turn: SemaphorePermit<'static>,
+) -> Result<Option<WorkerLease>, ScriptError> {
+    loaded(start(registry, budget, Some(turn))?)
+}
+
+fn loaded(
+    started: Option<(WorkerLease, Vec<LoadError>)>,
+) -> Result<Option<WorkerLease>, ScriptError> {
+    match started {
         None => Ok(None),
         Some((worker, errors)) => match errors.first() {
             Some(error) => Err(ScriptError::new("ScriptLoadError", &error.error)),
@@ -274,6 +310,7 @@ pub(crate) fn load(
 fn start(
     registry: &Registry,
     budget: Budget,
+    turn: Option<SemaphorePermit<'static>>,
 ) -> Result<Option<(WorkerLease, Vec<LoadError>)>, ScriptError> {
     let cache = registry.script_cache();
     // The check compiles everything, and its registry is used once.
@@ -288,9 +325,10 @@ fn start(
         return Ok(None);
     };
     let slot = match budget {
-        Budget::Publication => Slot::wait(&CHECKS, 1),
-        _ => Slot::acquire(budget.is_action()),
-    }?;
+        _ if turn.is_some() => None,
+        Budget::Publication => Some(Slot::wait(&CHECKS, 1)?),
+        _ => Some(Slot::acquire(budget.is_action())?),
+    };
     let command = command()?;
     let keeps = !check && program.load_bytes() >= SPARE_FROM_BYTES;
     let ready = if keeps { cache.take() } else { None };
@@ -301,6 +339,7 @@ fn start(
         }
         None => spawn(&command, program.clone(), budget)?,
     };
+    cache.learn(&worker, &errors);
     if keeps {
         ScriptCache::fill(cache, command, program);
     }
@@ -308,6 +347,7 @@ fn start(
         WorkerLease {
             worker,
             _slot: slot,
+            _turn: turn,
         },
         errors,
     )))
@@ -450,7 +490,7 @@ pub(crate) fn validate_publication(registry: &Registry) -> Result<(), Publicatio
             error,
         }])
     };
-    match start(registry, Budget::Publication) {
+    match start(registry, Budget::Publication, None) {
         Ok(Some((_, errors))) if !errors.is_empty() => Err(PublicationError::Refused(errors)),
         Ok(_) => Ok(()),
         Err(error) => Err(match error.name.as_str() {
