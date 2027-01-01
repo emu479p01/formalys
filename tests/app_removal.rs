@@ -755,6 +755,33 @@ async fn only_a_master_admin_with_a_fresh_sign_in_and_a_new_backup_removes() {
 }
 
 #[tokio::test]
+async fn a_removal_made_from_an_older_look_asks_for_a_new_one() {
+    let w = world("removal-revision").await;
+    w.app_with_record("shop", "SHOP_Item").await;
+    let seen = w.removal("shop").await["revision"].clone();
+    assert!(seen.is_i64(), "{seen}");
+    w.table("SHOP_Other", "shop").await;
+    let set = w.backup().await;
+    let with =
+        |revision: &Value| json!({"confirmation": "shop", "backup": set, "revision": revision});
+    for wrong in [json!("7"), json!(1.5), json!([]), json!({}), json!(true)] {
+        w.refused(400, "revision", "shop", with(&wrong), &w.owner)
+            .await;
+    }
+    w.refused(409, "stale_revision", "shop", with(&seen), &w.owner)
+        .await;
+    // Noticed before the backup is looked at.
+    let none = json!({"confirmation": "shop", "backup": "", "revision": seen});
+    w.refused(409, "stale_revision", "shop", none, &w.owner)
+        .await;
+    assert_eq!(w.count("SELECT count(*) FROM SHOP_Item"), 1);
+    let now = w.removal("shop").await["revision"].clone();
+    assert_ne!(now, seen);
+    w.expect(200, "DELETE", "/api/system/apps/shop", with(&now), &w.owner)
+        .await;
+}
+
+#[tokio::test]
 async fn code_of_another_app_that_names_a_table_is_listed_but_does_not_block() {
     let w = world("removal-code").await;
     w.app_with_record("shop", "SHOP_Item").await;
