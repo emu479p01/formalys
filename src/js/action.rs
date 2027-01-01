@@ -1,3 +1,4 @@
+use super::ready::Ready;
 use super::{function_token, host_api::DataHost, idempotency::Repeat, params, worker};
 use crate::{
     access::{ActorVia, Environment, PolicyGrants, app_grant, eval, record_audit},
@@ -26,6 +27,7 @@ use std::{
 };
 
 /// What the caller signed in with. It is looked at again wherever the call uses a right.
+#[derive(Clone)]
 pub(crate) enum Credential {
     Session(SessionBinding),
     /// A token that names this function and runs as the caller.
@@ -94,7 +96,33 @@ pub(crate) struct AsyncAction {
 }
 
 impl Action {
-    pub(crate) fn prepare(mut self, db: &Connection) -> ApiResult<Prepared> {
+    /// For [`ready::db`]: the registry to load a worker from before the call
+    /// takes the database lock. Only a transactional function that the caller
+    /// may run loads it under the lock. It records nothing: a refusal is answered
+    /// and audited by the call itself.
+    pub(crate) fn needs_worker(
+        &self,
+    ) -> impl Fn(&Connection) -> Option<Arc<Registry>> + Send + Sync + 'static {
+        let id = self.caller.account_id;
+        let (credential, name) = (self.credential.clone(), self.name.clone());
+        let state_dir = self.state_dir.clone();
+        let limited = self.repeat.as_ref().is_some_and(|r| r.only_stored);
+        move |db| {
+            let registry = live_registry(&state_dir, db).ok()?;
+            let function = registry.function(&name)?;
+            let transactional = function.execution_mode.as_deref() != Some("async");
+            let token_image = matches!(credential, Credential::FunctionToken(_))
+                && function.image_input.is_some();
+            let allowed = !limited
+                && transactional
+                && !token_image
+                && credential.active(db, id, &name)
+                && may_run(db, &registry, id, &name).unwrap_or(false);
+            allowed.then_some(registry)
+        }
+    }
+
+    pub(crate) fn prepare(mut self, db: &Connection, ready: Option<Ready>) -> ApiResult<Prepared> {
         let registry = live_registry(&self.state_dir, db).map_err(|_| ApiError::internal())?;
         let owner = self.authorize(db, &registry)?;
         // A stored answer comes before the check of the arguments: what the first
@@ -164,7 +192,7 @@ impl Action {
             started: false,
             disclosed: RefCell::new(Vec::new()),
         };
-        let value = self.invoke(&verified, &mut host)?;
+        let value = self.invoke(&verified, &mut host, ready)?;
         if let (Some(around), Some(repeat)) = (around, &self.repeat) {
             let result = Ok(value);
             repeat.keep(&around, &self.name, &result)?;
@@ -214,13 +242,22 @@ impl Action {
         Ok(owner)
     }
 
-    fn invoke(&self, verified: &Authorized, host: &mut ActionHost<'_>) -> ApiResult<Value> {
+    fn invoke(
+        &self,
+        verified: &Authorized,
+        host: &mut ActionHost<'_>,
+        ready: Option<Ready>,
+    ) -> ApiResult<Value> {
         let budget = if verified.asynchronous {
             worker::Budget::Async
         } else {
             worker::Budget::Transaction
         };
-        let mut worker = worker::load(&verified.registry, budget)
+        let worker = match ready.filter(|ready| ready.fits(&verified.registry)) {
+            Some(ready) => ready.into_worker(),
+            None => worker::load(&verified.registry, budget),
+        };
+        let mut worker = worker
             .map_err(|error| action_error(error, verified.owner, budget))?
             .ok_or_else(ApiError::not_found)?;
         if !worker.actions().contains(&self.name) {
@@ -283,7 +320,7 @@ impl AsyncAction {
             started: false,
             disclosed: RefCell::new(Vec::new()),
         };
-        let result = self.action.invoke(&self.verified, &mut host);
+        let result = self.action.invoke(&self.verified, &mut host, None);
         let started = host.started;
         drop(host);
         // A failure is stored too, since parts may be saved. If storing fails the

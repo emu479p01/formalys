@@ -1,5 +1,6 @@
 //! What the Master Admin opens to the AI assistant, and the record changes it proposed.
 //! These routes work in DEV, UAT and PROD and accept a browser session only.
+use crate::js::{ready, worker::Budget};
 use crate::{
     access::{self, ActorVia},
     ai::chat::runs,
@@ -52,16 +53,20 @@ async fn transaction<T: Send + 'static>(
     state: &AppState,
     body: impl FnOnce(&Connection) -> ApiResult<T> + Send + 'static,
 ) -> ApiResult<T> {
-    state
-        .db(move |db| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let result = body(&tx);
-            if !matches!(&result, Err(error) if error.status.is_server_error()) {
-                tx.commit()?;
-            }
-            result
-        })
-        .await
+    state.db(move |db| immediate(db, body)).await
+}
+
+/// Commits unless the error is a server error.
+fn immediate<T>(
+    db: &mut Connection,
+    body: impl FnOnce(&Connection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = body(&tx);
+    if !matches!(&result, Err(error) if error.status.is_server_error()) {
+        tx.commit()?;
+    }
+    result
 }
 
 fn registry(state: &AppState, db: &Connection) -> ApiResult<Arc<Registry>> {
@@ -385,15 +390,29 @@ async fn confirm_proposal(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let context = state.clone();
-    transaction(&state, move |db| {
-        let session = session.as_ref().map(|s| &s.0);
-        let (row, owner) = authored(db, &caller, session, &id, "ai.record.confirm")?;
+    let (asking, asker) = (state.clone(), caller.clone());
+    let (asked_session, asked_id) = (session.clone(), id.clone());
+    let needs = move |db: &Connection| {
+        let session = asked_session.as_ref().map(|s| &s.0);
+        let row = proposals::find(db, asker.account_id, asked_id.parse().ok()?).ok()?;
         let person = Person {
-            account: caller.account_id,
-            email: &caller.email,
-            owner,
+            account: asker.account_id,
+            email: &asker.email,
+            owner: tokens::session_owner(db, &asker, session).ok()?,
         };
-        proposals::confirm(&context, db, &person, row).map(Json)
+        proposals::needs_worker(&asking, db, &person, &row)
+    };
+    ready::db(&state, Budget::Hook, needs, move |db, ready| {
+        immediate(db, |db| {
+            let session = session.as_ref().map(|s| &s.0);
+            let (row, owner) = authored(db, &caller, session, &id, "ai.record.confirm")?;
+            let person = Person {
+                account: caller.account_id,
+                email: &caller.email,
+                owner,
+            };
+            proposals::confirm(&context, db, &person, row, ready).map(Json)
+        })
     })
     .await
 }

@@ -8,6 +8,7 @@ use crate::data::files::{self, UploadError};
 use crate::data::{DataError, DataOp, DataPolicy, Engine, open_crypto};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
+use crate::js::ready::{self, Ready, WriteOp};
 use axum::{
     Json, Router,
     body::Body,
@@ -168,21 +169,45 @@ pub(crate) async fn with_engine<T: Send + 'static>(
 ) -> ApiResult<T> {
     let db_state = state.clone();
     state
-        .db(move |db| {
-            crate::data::tx::in_transaction(db, |conn| {
-                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
-                    .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = PolicyGrants {
-                    registry: registry.as_ref(),
-                };
-                let policy = policy(conn, &db_state, &caller, &grants)?;
-                let engine = Engine::new(conn, &registry, &policy, &crypto);
-                work(&engine, conn)
-            })
-            .map_err(map_error)
-        })
+        .db(move |db| engine_in(db, &db_state, &caller, None, work))
         .await
+}
+
+/// [`with_engine`] for work that saves records: their script worker is loaded
+/// before the database lock.
+async fn with_writer<T: Send + 'static>(
+    state: &AppState,
+    caller: Caller,
+    writes: Vec<(String, WriteOp)>,
+    work: impl FnOnce(&Engine<'_>, &rusqlite::Connection) -> Result<T, DataError> + Send + 'static,
+) -> ApiResult<T> {
+    let db_state = state.clone();
+    ready::write(state, &caller.clone(), writes, move |db, ready| {
+        engine_in(db, &db_state, &caller, ready, work)
+    })
+    .await
+}
+
+fn engine_in<T>(
+    db: &mut rusqlite::Connection,
+    state: &AppState,
+    caller: &Caller,
+    ready: Option<Ready>,
+    work: impl FnOnce(&Engine<'_>, &rusqlite::Connection) -> Result<T, DataError>,
+) -> ApiResult<T> {
+    crate::data::tx::in_transaction(db, |conn| {
+        let registry = crate::data::live_registry(&state.instance.state_dir, conn)
+            .map_err(|_| DataError::Internal)?;
+        let crypto = open_crypto(&state.instance.state_dir, conn)?;
+        let grants = PolicyGrants {
+            registry: registry.as_ref(),
+        };
+        let policy = policy(conn, state, caller, &grants)?;
+        let mut engine = Engine::new(conn, &registry, &policy, &crypto);
+        engine.script_hooks.give(ready);
+        work(&engine, conn)
+    })
+    .map_err(map_error)
 }
 
 fn parent_of(table: String, id: String) -> ApiResult<(String, i64)> {
@@ -990,7 +1015,11 @@ async fn import_commit(
         let table = table.clone();
         let key = key_field.clone();
         let job_id = job.clone();
-        let (outcomes, after) = with_engine(&state, caller.clone(), move |engine, conn| {
+        let mut writes = ready::writes(&table, WriteOp::Create, None);
+        if upsert {
+            writes.extend(ready::writes(&table, WriteOp::Update, None));
+        }
+        let (outcomes, after) = with_writer(&state, caller.clone(), writes, move |engine, conn| {
             let mut outcomes = Vec::new();
             for (row, body) in work {
                 let body = match body {
@@ -1686,7 +1715,16 @@ async fn entity_commit(
         let before = progress.clone();
         let job_id = job.clone();
         let root_def = def.clone();
-        let (results, after) = with_engine(&state, caller.clone(), move |engine, conn| {
+        let writes = std::iter::once(&def.root)
+            .chain(def.lines.iter().map(|line| &line.table))
+            .flat_map(|table| {
+                [
+                    (table.clone(), WriteOp::Create),
+                    (table.clone(), WriteOp::Update),
+                ]
+            })
+            .collect();
+        let (results, after) = with_writer(&state, caller.clone(), writes, move |engine, conn| {
             let mut out = Vec::new();
             for (index, key, document) in batch {
                 match document {

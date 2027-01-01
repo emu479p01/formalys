@@ -13,7 +13,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::protocol::{read_frame, write_frame};
-use crate::{Limits, Mode, Prepared, Program, ScriptError};
+use crate::{Limits, Listens, Mode, Prepared, Program, ScriptError};
 
 /// How to start the worker: normally the current binary with a hidden argument.
 #[derive(Clone, Debug)]
@@ -88,6 +88,8 @@ struct Frame {
     #[serde(default)]
     actions: Vec<Action>,
     #[serde(default)]
+    listens: Option<Listens>,
+    #[serde(default)]
     logs: Vec<String>,
 }
 
@@ -112,6 +114,7 @@ pub struct Worker {
     /// Actions that run without a surrounding transaction.
     asynchronous: HashSet<String>,
     actions: Vec<String>,
+    listens: Option<Listens>,
     dead: bool,
     /// Rows written during this request, keyed by table, id and row version:
     /// a fingerprint of the row before and after that write.
@@ -233,6 +236,7 @@ impl Worker {
             running: None,
             asynchronous: HashSet::new(),
             actions: Vec::new(),
+            listens: None,
             dead: false,
             writes: Default::default(),
         };
@@ -253,6 +257,7 @@ impl Worker {
         if loaded.t != "loaded" {
             return Err(worker.kill(fatal("ProtocolError", "worker did not load")));
         }
+        worker.listens = loaded.listens;
         for action in loaded.actions {
             // Without a transaction only if the metadata says async and the
             // worker registered that very function.
@@ -288,6 +293,11 @@ impl Worker {
 
     pub fn actions(&self) -> &[String] {
         &self.actions
+    }
+
+    /// What the scripts listen to. `None` if loading does not tell.
+    pub fn listens(&self) -> Option<&Listens> {
+        self.listens.as_ref()
     }
 
     pub fn id(&self) -> u32 {

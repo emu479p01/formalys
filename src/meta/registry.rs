@@ -96,13 +96,29 @@ impl Registry {
         &self.inner.sources
     }
 
-    /// A rebuild of the same artifacts keeps what was loaded for them.
+    /// A rebuild of the same artifacts keeps what was loaded for them. Other
+    /// artifacts with the same scripts keep what those listen to.
     pub(crate) fn keep_scripts_of(&mut self, earlier: &Registry) {
-        if self.revision() == earlier.revision()
-            && let Some(inner) = Arc::get_mut(&mut self.inner)
+        if self.revision() == earlier.revision() {
+            if let Some(inner) = Arc::get_mut(&mut self.inner) {
+                inner.scripts_cache = earlier.inner.scripts_cache.clone();
+            }
+        } else if let Some(listens) = earlier.script_cache().listens()
+            && self.script_inputs().eq(earlier.script_inputs())
         {
-            inner.scripts_cache = earlier.inner.scripts_cache.clone();
+            self.script_cache().keep_listens(listens.clone());
         }
+    }
+
+    /// What decides which handlers the scripts register: their code, and the
+    /// apps that order it.
+    fn script_inputs(&self) -> impl Iterator<Item = &Value> {
+        self.sources().iter().filter(|artifact| {
+            matches!(
+                artifact.get("kind").and_then(Value::as_str),
+                Some("app" | "script" | "scriptExtension")
+            )
+        })
     }
 
     pub(crate) fn script_cache(&self) -> &Arc<crate::js::worker::ScriptCache> {
