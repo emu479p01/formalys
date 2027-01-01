@@ -43,6 +43,8 @@ impl Ready {
 pub(crate) enum WriteOp {
     Create,
     Update,
+    /// Creates or updates, as an import finds the record.
+    Save,
     Delete,
     /// A new record that is not saved yet: only `initValue` runs.
     Draft,
@@ -53,6 +55,13 @@ impl WriteOp {
         match self {
             Self::Create => &["onValidating", "onInserting", "onInserted"],
             Self::Update => &["onValidating", "onUpdating", "onUpdated"],
+            Self::Save => &[
+                "onValidating",
+                "onInserting",
+                "onInserted",
+                "onUpdating",
+                "onUpdated",
+            ],
             Self::Delete => &["onDeleting", "onDeleted"],
             Self::Draft => &[],
         }
@@ -133,16 +142,19 @@ fn may_write(
     let Ok(policy) = crate::http::routes::data::policy(db, state, caller, &grants) else {
         return false;
     };
-    let op = match op {
-        WriteOp::Create | WriteOp::Draft => DataOp::Create,
-        WriteOp::Update => DataOp::Update,
-        WriteOp::Delete => DataOp::Delete,
+    // A save goes on with either right.
+    let ops: &[DataOp] = match op {
+        WriteOp::Create | WriteOp::Draft => &[DataOp::Create],
+        WriteOp::Update => &[DataOp::Update],
+        WriteOp::Save => &[DataOp::Create, DataOp::Update],
+        WriteOp::Delete => &[DataOp::Delete],
     };
     let Some(meta) = registry.table(table).filter(|_| !table.starts_with("FW_")) else {
         return false;
     };
     let app = meta.app.as_deref().unwrap_or("");
-    policy.decide(db, app, table, op) != Decision::Deny
+    ops.iter()
+        .any(|op| policy.decide(db, app, table, *op) != Decision::Deny)
         && crate::meta::assert_app_writable(
             db,
             &registry.loaded_apps(),

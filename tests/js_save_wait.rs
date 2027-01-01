@@ -391,3 +391,94 @@ async fn a_handler_registered_only_later_still_runs() {
     tokio::time::sleep(Duration::from_millis(4_100)).await;
     named(&app, &owner, "a!").await;
 }
+
+/// Someone who may change records but not create them imports ahead of the lock too.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_that_only_updates_loads_its_worker_ahead() {
+    let _one = ONE.lock().await;
+    let (dir, app, owner) = site("save-import-update").await;
+    for artifact in [
+        json!({"kind":"dataEntity","name":"SALES_CustomerEntity","app":"sales","model":"Base","layer":"DEV",
+            "rootTable":"SALES_Customer","businessKey":["name"],"fields":["name","creditMax"],"lines":[]}),
+        json!({"kind":"privilege","name":"SALES_Change","app":"sales","model":"Base","layer":"DEV",
+            "tablePermissions":[{"table":"SALES_Customer","read":true,"update":true}]}),
+        json!({"kind":"role","name":"SALES_Changer","app":"sales","model":"Base","layer":"DEV",
+            "privileges":["SALES_Change"]}),
+        script("kernel.events.on('SALES_Customer', 'onUpdating', (e) => {});"),
+    ] {
+        publish(&app, &owner, artifact).await;
+    }
+    let (_, changer) = member(
+        &app,
+        &owner,
+        "changer@example.test",
+        &["SALES_Changer"],
+        open_access(),
+    )
+    .await;
+    named(&app, &owner, "a").await;
+    let exported = send(
+        &app,
+        "GET",
+        "/api/data-entities/SALES_CustomerEntity/export?format=csv",
+        None,
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(exported.status, StatusCode::OK);
+    let staged = upload(
+        &app,
+        &changer,
+        "/api/data-entities/SALES_CustomerEntity/import/preview",
+        &exported.body,
+    )
+    .await;
+    let ahead = Ahead::watch(&dir, false);
+    let done = send(
+        &app,
+        "POST",
+        "/api/data-entities/SALES_CustomerEntity/import/commit",
+        Some(json!({"previewId": staged["previewId"]})),
+        Some(&changer),
+        None,
+    )
+    .await;
+    assert_eq!(done.json()["updated"], 1, "{}", done.json());
+    assert_eq!(ahead.loaded.load(Ordering::SeqCst), 1);
+}
+
+/// Sends a package as the file of a multipart form.
+async fn upload(app: &axum::Router, cookie: &str, path: &str, file: &[u8]) -> Value {
+    use tower::ServiceExt;
+    let mut body =
+        b"--XB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"p.zip\"\r\n\r\n"
+            .to_vec();
+    body.extend_from_slice(file);
+    body.extend_from_slice(b"\r\n--XB--\r\n");
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("host", HOST)
+        .header("origin", ORIGIN)
+        .header("cookie", format!("__Host-formalys={cookie}"))
+        .header("content-type", "multipart/form-data; boundary=XB")
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let address: std::net::SocketAddr = "127.8.8.10:40000".parse().unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(address));
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    serde_json::from_slice(&bytes).unwrap()
+}

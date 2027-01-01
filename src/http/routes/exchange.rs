@@ -1717,12 +1717,7 @@ async fn entity_commit(
         let root_def = def.clone();
         let writes = std::iter::once(&def.root)
             .chain(def.lines.iter().map(|line| &line.table))
-            .flat_map(|table| {
-                [
-                    (table.clone(), WriteOp::Create),
-                    (table.clone(), WriteOp::Update),
-                ]
-            })
+            .map(|table| (table.clone(), WriteOp::Save))
             .collect();
         let (results, after) = with_writer(&state, caller.clone(), writes, move |engine, conn| {
             let mut out = Vec::new();
