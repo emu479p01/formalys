@@ -94,8 +94,8 @@ An error response has a stable code and a user-safe error string.
 | PUT /api/system/master-admins/:id | Primary owner, fresh password sign-in. `{confirmation:"<email>"}`. Makes the account a Master Admin and ends its sessions. 409 `not_eligible` for a disabled account or an existing Master Admin |
 | DELETE /api/system/master-admins/:id | Primary owner, fresh password sign-in. Removes the right and ends its sessions and tokens. 409 `primary_owner` for the primary owner |
 | DELETE /api/invites/:id | Master Admin. Cancels an invite. 409 `invite_accepted` after it was accepted |
-| GET /api/system/apps/:app/removal | Master Admin. What removing the application deletes, and what blocks it |
-| DELETE /api/system/apps/:app | Master Admin, fresh password sign-in. `{confirmation:"<app>", backup:"<set>"}`. 409 `backup_required` unless the set is verified and at most 15 minutes old, `blocked` with the reasons, or `busy` |
+| GET /api/system/apps/:app/removal | Master Admin. What removing the application deletes, what blocks it, and the `revision` it was read at |
+| DELETE /api/system/apps/:app | Master Admin, fresh password sign-in. `{confirmation:"<app>", backup:"<set>", revision}`. `revision` is optional. 409 `stale_revision` when the workspace changed since that revision, `backup_required` unless the set is verified and at most 15 minutes old, `blocked` with the reasons, or `busy` |
 | DELETE /api/account/identities/:id | unlink own identity |
 | POST /api/system/security/users/:id/allow-sso-link | Master Admin. One-time permission with expected SSO email, 7 days |
 | DELETE /api/system/security/users/:id/identities/:identityId | Master Admin unlinks one identity |

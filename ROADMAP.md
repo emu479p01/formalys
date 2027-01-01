@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned after 1.12. The order can change and there are no fixed dates. Released versions are in the [changelog](CHANGELOG.md).
+What is planned after 1.12.1. The order can change and there are no fixed dates. Released versions are in the [changelog](CHANGELOG.md).
 
 | Version | Theme |
 |---|---|
