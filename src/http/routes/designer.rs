@@ -19,7 +19,7 @@ use axum::{Extension, Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 pub(super) const DESIGNER_BODY: usize = 20 * 1024 * 1024;
@@ -1306,6 +1306,37 @@ async fn validate_change_set(
         .await
 }
 
+/// The encrypted fields, as `table.field`, that each function this diff changes
+/// or removes holds now.
+fn function_fields(
+    db: &Connection,
+    diff: &[meta::ArtifactDiff],
+) -> rusqlite::Result<BTreeMap<String, Vec<String>>> {
+    diff.iter()
+        .filter(|item| item.kind == "function" && item.op != "create")
+        .map(|item| {
+            let grants = crate::data::secrets::list_grants(db, &item.name)?;
+            let names = grants
+                .iter()
+                .map(|(table, field, _)| format!("{table}.{field}"))
+                .collect();
+            Ok((item.name.clone(), names))
+        })
+        .collect()
+}
+
+/// Whether a function of the diff now holds other fields than the preview saw.
+/// A preview stored without them passes only while its functions hold none.
+pub(super) fn function_fields_changed(
+    db: &Connection,
+    diff: &[meta::ArtifactDiff],
+    seen: &BTreeMap<String, Vec<String>>,
+) -> rusqlite::Result<bool> {
+    Ok(function_fields(db, diff)?
+        .iter()
+        .any(|(name, now)| seen.get(name).map_or(&[][..], Vec::as_slice) != now.as_slice()))
+}
+
 /// A change of code, or a removal, of a function that holds named encrypted
 /// fields is high risk. The warning names the fields, so the reviewer sees what
 /// the function may reach. Package imports go through the same preview.
@@ -1314,13 +1345,16 @@ pub(super) fn mark_secret_functions(
     preview: &mut meta::ChangeSetPreview,
     owner: bool,
 ) -> ApiResult<()> {
+    preview.function_fields =
+        function_fields(db, &preview.diff).map_err(|_| ApiError::internal())?;
     for diff in preview.diff.iter_mut() {
-        if diff.kind != "function" || diff.op == "create" {
+        if diff.kind != "function" {
             continue;
         }
-        let grants =
-            crate::data::secrets::list_grants(db, &diff.name).map_err(|_| ApiError::internal())?;
-        if grants.is_empty() {
+        let Some(names) = preview.function_fields.get(&diff.name) else {
+            continue;
+        };
+        if names.is_empty() {
             continue;
         }
         diff.high_risk = Some(true);
@@ -1328,10 +1362,6 @@ pub(super) fn mark_secret_functions(
         if !owner {
             continue;
         }
-        let names: Vec<String> = grants
-            .iter()
-            .map(|(table, field, _)| format!("{table}.{field}"))
-            .collect();
         preview.warnings.push(meta::SchemaDiagnostic {
             path: format!("/operations/{}", diff.name),
             code: "secret_field_function".into(),
@@ -1869,8 +1899,14 @@ fn commit_confirmed(
             if !still_allowed(db_state, tx, caller, stored, after, change) {
                 return false;
             }
-            let signed_in = signed_in_now(tx, caller, session);
-            signed_in
+            let seen = &body.1;
+            let current = signed_in_now(tx, caller, session).and_then(|()| {
+                if function_fields_changed(tx, &seen.diff, &seen.function_fields)? {
+                    return Err(stale_preview());
+                }
+                Ok(())
+            });
+            current
                 .map_err(|error| *lost.borrow_mut() = Some(error))
                 .is_ok()
         },
@@ -2537,6 +2573,7 @@ fn apply_candidate(
         schema_effects: schema_effects(&before, &after),
         destructive: false,
         candidate_artifacts: after,
+        function_fields: Default::default(),
     };
     seam::run(&state.instance.state_dir, "designer", db);
     let applied = store(state).apply_checked_with(

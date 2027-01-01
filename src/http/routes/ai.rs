@@ -600,6 +600,7 @@ fn stage(
         apps,
         owner_only: meta::owner_only_diff(&stored, &preview.candidate_artifacts),
         executable_changes: meta::executable_changes(&stored, &preview.candidate_artifacts),
+        function_fields: preview.function_fields.clone(),
         public: preview,
     };
     let value = proposals::create(db, token.account_id, token.source, &change_set, &record)?;
@@ -722,6 +723,13 @@ async fn list_proposals(
                 } else {
                     Value::Null
                 };
+                stale = stale
+                    || pending
+                        && designer::function_fields_changed(
+                            db,
+                            &proposal.preview.public.diff,
+                            &proposal.preview.function_fields,
+                        )?;
                 if pending && owner {
                     designer::mark_secret_functions(db, &mut proposal.preview.public, true)?;
                 }
@@ -889,6 +897,7 @@ async fn approve_proposal(
             let response =
                 json!({"ok":true, "revision": preview.next_revision, "diff":preview.diff});
             auth::recheck::seam::run(&context.instance.state_dir, "ai_proposal", db);
+            let moved = std::cell::Cell::new(false);
             designer::store(&context)
                 .apply_checked_with(
                     db,
@@ -909,6 +918,15 @@ async fn approve_proposal(
                                 &preview.candidate_artifacts,
                                 DesignChange::Edit,
                             )
+                            && designer::function_fields_changed(
+                                tx,
+                                &preview.diff,
+                                &proposal.preview.function_fields,
+                            )
+                            .is_ok_and(|changed| {
+                                moved.set(changed);
+                                !changed
+                            })
                     },
                     Some(&mut *checks),
                     |tx| {
@@ -925,6 +943,7 @@ async fn approve_proposal(
                 )
                 .map_err(|error| match error {
                     meta::ApplyError::StaleRevision => stale_proposal(),
+                    meta::ApplyError::Refused if moved.get() => stale_proposal(),
                     meta::ApplyError::Refused => ApiError::conflict(
                         "proposal_changed",
                         "Proposal or approval rights changed",
