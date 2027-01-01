@@ -28,6 +28,16 @@ fn script(code: &str) -> Value {
     json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Base","layer":"DEV","code":code})
 }
 
+/// Enough code that loaded workers are kept ready.
+fn large(code: &str) -> String {
+    format!("{code}\n/*{}*/", "x".repeat(3 << 19))
+}
+
+async fn publish_large(app: &axum::Router, owner: &str, code: &str) {
+    let made = send_large(app, owner, script(&large(code))).await;
+    assert_eq!(made, StatusCode::CREATED);
+}
+
 async fn site(label: &str) -> (Dir, axum::Router, String) {
     let (dir, app, owner) = owner_site(label).await;
     publish(
@@ -144,10 +154,7 @@ async fn spares_ready() -> BTreeSet<u32> {
 async fn a_save_nothing_listens_to_takes_no_worker() {
     let _one = ONE.lock().await;
     let (dir, app, owner) = site("save-no-listener").await;
-    // Enough code that loaded workers are kept ready.
-    let code = format!("{MARK}\n/*{}*/", "x".repeat(3 << 19));
-    let made = send_large(&app, &owner, script(&code)).await;
-    assert_eq!(made, StatusCode::CREATED);
+    publish_large(&app, &owner, MARK).await;
     let ready = spares_ready().await;
     let ahead = Ahead::watch(&dir, false);
     for _ in 0..3 {
@@ -192,10 +199,10 @@ async fn send_large(app: &axum::Router, owner: &str, artifact: Value) -> StatusC
 async fn a_listener_of_a_new_publication_runs_on_the_next_save() {
     let _one = ONE.lock().await;
     let (_dir, app, owner) = site("save-new-listener").await;
-    publish(
+    publish_large(
         &app,
         &owner,
-        script("kernel.events.on('SALES_Note', 'onInserting', (e) => {});"),
+        "kernel.events.on('SALES_Note', 'onInserting', (e) => {});",
     )
     .await;
     named(&app, &owner, "a").await;
@@ -223,7 +230,7 @@ async fn a_worker_loaded_before_a_publication_is_not_used_after_it() {
 async fn other_saves_go_through_while_a_worker_loads() {
     let _one = ONE.lock().await;
     let (dir, app, owner) = site("save-while-loading").await;
-    publish(&app, &owner, script(MARK)).await;
+    publish_large(&app, &owner, MARK).await;
     let ahead = Ahead::watch(&dir, true);
     let save = saving(&app, &owner, "a");
     ahead.held().await;
@@ -301,13 +308,20 @@ async fn lines_and_cascades_run_their_handlers_when_the_header_has_none() {
             json!([{"name":"order","type":"reference","reference":{"table":"SALES_Order","onDelete":"cascade"}},
                    {"name":"text","type":"string"}]),
         ),
-        script(
+        script(&large(
             "kernel.events.on('SALES_Line', 'onInserting', (e) => { e.record.set('text', e.record.get('text') + '!'); });
              kernel.events.on('SALES_Line', 'onDeleted', (e) => { e.ctx.newRecord('SALES_Note', { text: 'gone' }).insert(); });
              kernel.events.on('SALES_Note', 'onInserting', (e) => { e.record.set('text', e.record.get('text') + '?'); });",
-        ),
+        )),
     ] {
-        publish(&app, &owner, artifact).await;
+        if artifact["kind"] == "script" {
+            assert_eq!(
+                send_large(&app, &owner, artifact).await,
+                StatusCode::CREATED
+            );
+        } else {
+            publish(&app, &owner, artifact).await;
+        }
     }
     // The second round knows what the scripts listen to.
     for _ in 0..2 {
@@ -354,4 +368,26 @@ async fn get(app: &axum::Router, owner: &str, table: &str) -> Value {
     )
     .await
     .json()
+}
+
+/// With little code a fresh worker loads for every save, so a script may
+/// register a handler depending on when it loads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_registered_only_later_still_runs() {
+    let _one = ONE.lock().await;
+    let (_dir, app, owner) = site("save-registered-later").await;
+    let from = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        + 4_000;
+    publish(
+        &app,
+        &owner,
+        script(&format!("if (Date.now() > {from}) {{ {MARK} }}")),
+    )
+    .await;
+    named(&app, &owner, "a").await;
+    tokio::time::sleep(Duration::from_millis(4_100)).await;
+    named(&app, &owner, "a!").await;
 }
