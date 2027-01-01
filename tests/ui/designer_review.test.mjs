@@ -100,3 +100,44 @@ test('Check again in a package preview waits for the answer it asked for', async
   await flush();
   assert.equal(card.parentNode, null);
 });
+
+test('a failed revalidation keeps the expired or stale state and offers it again', async () => {
+  const { ApiError } = await import('../../web/core/api.js');
+  for (const [name, refusal, button] of [
+    ['expired', new ApiError(410, 'preview_expired', 'Preview expired'), 'btn-revalidate-expired'],
+    ['stale', new ApiError(409, 'stale_revision', 'Workspace changed'), 'btn-stale-merge'],
+  ]) {
+    const failures = [new TypeError('no connection'), new ApiError(500, 'internal', 'server broke')];
+    let first = true;
+    void openChangeReviewModal({
+      store: {
+        revision: 'r1',
+        validateChangeSet: async () => {
+          if (!first && failures.length) throw failures.shift();
+          first = false;
+          return { valid: true, previewId: 'p1', diff: [{ op: 'update', kind: 'table', name: 'T' }] };
+        },
+        applyChangeSet: async () => { throw refusal; },
+        snapshot: async () => ({ revision: 'r2', artifacts: [{ name: 'T', kind: 'table', label: 'theirs' }] }),
+        rememberOrphansFromEffects: () => {},
+      },
+      operations: [{ op: 'upsert', kind: 'table', name: 'T', artifact: { name: 'T', kind: 'table', label: 'mine' } }],
+    });
+    await flush();
+    const card = modalRoot.children.at(-1);
+    const find = (id) => card.findAll((n) => n.getAttribute?.('data-testid') === id)[0];
+    find('btn-confirm-apply').click();
+    await flush();
+    for (const message of ['no connection', 'server broke']) {
+      find(button).click();
+      await flush();
+      assert.ok(find(button), `${name}: offered again after ${message}`);
+      assert.match(card.textContent, new RegExp(message), name);
+    }
+    find(button).click();
+    await flush();
+    assert.ok(find('btn-confirm-apply'), name);
+    assert.doesNotMatch(card.textContent, /server broke/);
+    modalRoot.replaceChildren();
+  }
+});

@@ -725,8 +725,8 @@ fn persist_artifacts(tx: &Transaction<'_>, rows: Rows) -> rusqlite::Result<()> {
 }
 
 /// Both chats' conversations of an app, with their runs, views and proposed
-/// values, and the data imports that wait for a confirmation. `stored` is the
-/// workspace before the change.
+/// values, and the data imports that wait for a confirmation or still run.
+/// `stored` is the workspace before the change.
 fn drop_app_history(tx: &Transaction<'_>, stored: &[Value], app: &str) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM FW_AiConversation WHERE app=?1", [app])?;
     tx.execute("DELETE FROM FW_AiAssistantConversation WHERE app=?1", [app])?;
@@ -744,6 +744,17 @@ fn drop_app_history(tx: &Transaction<'_>, stored: &[Value], app: &str) -> rusqli
              WHERE type='entity-import' AND status='staged' AND entityName=?1",
             params![entity.name, crate::auth::crypto::now()],
         )?;
+        let running: Vec<String> = tx
+            .prepare(
+                "SELECT jobId FROM FW_DataJob
+                 WHERE type='entity-import' AND status='running' AND entityName=?1",
+            )?
+            .query_map([&entity.name], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for job in running {
+            crate::data::exchange::interrupt_job(tx, &job)
+                .map_err(|_| rusqlite::Error::ExecuteReturnedResults)?;
+        }
     }
     Ok(())
 }

@@ -606,3 +606,65 @@ async fn a_confirmation_asks_again_when_the_named_fields_changed() {
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
     }
 }
+
+#[tokio::test]
+async fn an_extension_carries_the_fields_of_the_function_it_extends() {
+    let (_dir, app, owner, _id) = site_with_functions("secret-extension").await;
+    grant(&app, &owner, READ, "SALES_Customer", "secret").await;
+    let extension = |code: &str| {
+        json!({"kind":"functionExtension","name":"SALES_Custom_SALES_Read_Extension","app":"sales","model":"Custom",
+            "layer":"CUS","function":READ,"code":code})
+    };
+    let upsert = |code: &str| json!({"op":"upsert","kind":"functionExtension","name":"SALES_Custom_SALES_Read_Extension","artifact":extension(code)});
+    let remove = json!({"op":"delete","kind":"functionExtension","name":"SALES_Custom_SALES_Read_Extension"});
+    // Created, changed and removed.
+    for (step, operation) in [upsert("return 1;"), upsert("return 2;"), remove]
+        .into_iter()
+        .enumerate()
+    {
+        let check = async || {
+            let snapshot = send(
+                &app,
+                "GET",
+                "/api/designer/snapshot",
+                None,
+                Some(&owner),
+                None,
+            )
+            .await
+            .json();
+            let preview = send(
+                &app,
+                "POST",
+                "/api/designer/change-sets/validate",
+                Some(json!({"version": 1, "baseRevision": snapshot["revision"],
+                    "source": "designer", "operations": [operation]})),
+                Some(&owner),
+                None,
+            )
+            .await;
+            assert_eq!(preview.status, StatusCode::OK, "{}", preview.json());
+            preview.json()
+        };
+        let preview = check().await;
+        assert_eq!(preview["diff"][0]["highRisk"], true, "{step}: {preview}");
+        assert!(
+            preview["warnings"].as_array().unwrap().iter().any(|item| {
+                item["code"] == "secret_field_function"
+                    && item["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("SALES_Customer.secret")
+            }),
+            "{step}: {preview}"
+        );
+        // Another field since the preview.
+        grant(&app, &owner, READ, "SALES_Vault", "token").await;
+        let reply = confirm(&app, &owner, preview["previewId"].as_str().unwrap()).await;
+        assert_eq!(reply.json()["code"], "stale_revision", "{step}");
+        revoke(&app, &owner, READ, "SALES_Vault", "token").await;
+        let preview = check().await;
+        let reply = confirm(&app, &owner, preview["previewId"].as_str().unwrap()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    }
+}
