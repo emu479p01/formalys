@@ -96,13 +96,32 @@ impl Registry {
         &self.inner.sources
     }
 
-    /// A rebuild of the same artifacts keeps what was loaded for them.
+    /// A rebuild of the same artifacts keeps what was loaded for them. Other
+    /// artifacts that give the worker the same program keep what its scripts
+    /// listen to.
     pub(crate) fn keep_scripts_of(&mut self, earlier: &Registry) {
-        if self.revision() == earlier.revision()
-            && let Some(inner) = Arc::get_mut(&mut self.inner)
+        if self.revision() == earlier.revision() {
+            if let Some(inner) = Arc::get_mut(&mut self.inner) {
+                inner.scripts_cache = earlier.inner.scripts_cache.clone();
+            }
+        } else if let Some(listens) = earlier.script_cache().listens()
+            && self.program_inputs() == earlier.program_inputs()
         {
-            inner.scripts_cache = earlier.inner.scripts_cache.clone();
+            self.script_cache().keep_listens(listens.clone());
         }
+    }
+
+    /// What goes into a worker's program: the code, the apps that order it and
+    /// the tables.
+    fn program_inputs(&self) -> (Vec<&Value>, Vec<Value>) {
+        let code = self.sources().iter().filter(|artifact| {
+            matches!(
+                artifact.get("kind").and_then(Value::as_str),
+                Some("app" | "script" | "scriptExtension" | "function" | "functionExtension")
+            )
+        });
+        let tables = self.all_tables().into_iter().map(serde_json::to_value);
+        (code.collect(), tables.filter_map(Result::ok).collect())
     }
 
     pub(crate) fn script_cache(&self) -> &Arc<crate::js::worker::ScriptCache> {
@@ -408,5 +427,35 @@ impl From<RegistryParts> for RegistryInner {
             warnings: parts.warnings,
             scripts_cache: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod kept_listens {
+    use serde_json::{Value, json};
+
+    fn registry(field: &str, value: i64) -> super::Registry {
+        let artifacts: [Value; 4] = [
+            json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"DEV"}]}),
+            json!({"kind":"table","name":"SALES_Note","app":"sales","model":"Base","layer":"DEV",
+                "fields":[{"name":field,"type":"string"}]}),
+            json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Base","layer":"DEV",
+                "code":"const ok = 1;"}),
+            json!({"kind":"enum","name":"SALES_Kind","app":"sales","model":"Base","layer":"DEV",
+                "values":[{"name":"First","value":value}]}),
+        ];
+        crate::meta::build_registry(&artifacts).unwrap()
+    }
+
+    #[test]
+    fn a_change_of_what_the_worker_loads_forgets_what_scripts_listen_to() {
+        let earlier = registry("text", 1);
+        earlier.script_cache().keep_listens(Default::default());
+        let mut enum_changed = registry("text", 2);
+        enum_changed.keep_scripts_of(&earlier);
+        assert!(enum_changed.script_cache().listens().is_some());
+        let mut table_changed = registry("title", 1);
+        table_changed.keep_scripts_of(&earlier);
+        assert!(table_changed.script_cache().listens().is_none());
     }
 }

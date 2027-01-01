@@ -10,6 +10,7 @@ Every released version, newest first. Each version links to its release notes.
 
 | Version | Date | Summary |
 |---|---|---|
+| [1.12.1](docs/releases/1.12.1.md) | 2027-01-02 | Saves wait less in an instance with very much script code, and a confirmation notices what changed after you looked. |
 | [1.12.0](docs/releases/1.12.0.md) | 2026-12-31 | Other people can save while a large package or the removal of an application is prepared. |
 | [1.11.0](docs/releases/1.11.0.md) | 2026-12-31 | Function results stay behind View details, attachments show who added them, and the Designer and the role list show only what you need. |
 | [1.10.0](docs/releases/1.10.0.md) | 2026-12-30 | Form buttons work with the open record, functions declare what they need, and other systems run functions with a token. |

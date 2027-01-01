@@ -16,6 +16,9 @@ pub(crate) struct Preview {
     pub owner_only: bool,
     pub executable_changes: Vec<Value>,
     pub public: ChangeSetPreview,
+    /// [`ChangeSetPreview::function_fields`] at the time of the proposal.
+    #[serde(default)]
+    pub function_fields: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 pub(crate) struct Proposal {

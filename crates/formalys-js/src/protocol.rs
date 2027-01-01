@@ -1,5 +1,6 @@
 //! Length-prefixed JSON frames between the parent and the worker.
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,27 @@ impl Default for Limits {
             frame_bytes: 8 << 20,
             host_calls: 10_000,
             depth: 32,
+        }
+    }
+}
+
+/// What the loaded scripts registered for. A write nothing here names runs no
+/// handler, so it needs no worker.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Listens {
+    /// The keys of `events.on`, as `table.event`.
+    events: HashSet<String>,
+    /// The tables of `hooks.register`.
+    hooks: HashSet<String>,
+}
+
+impl Listens {
+    /// Whether a dispatch for `table` runs a handler: the event of that name, or
+    /// without one its `initValue` and `validate` hooks.
+    pub fn handles(&self, table: &str, event: Option<&str>) -> bool {
+        match event {
+            Some(event) => self.events.contains(&format!("{table}.{event}")),
+            None => self.hooks.contains(table),
         }
     }
 }

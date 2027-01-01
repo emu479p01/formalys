@@ -132,9 +132,22 @@ fn run(limits: Limits, program: String) -> Result<(), (&'static str, String)> {
         Ok((
             rquickjs::Persistent::save(&ctx, entry.get::<_, Function>("handle").map_err(engine)?),
             rquickjs::Persistent::save(&ctx, entry.get::<_, Function>("finish").map_err(engine)?),
+            rquickjs::Persistent::save(&ctx, entry.get::<_, Function>("loaded").map_err(engine)?),
         ))
     });
-    let (handle, finish) = entry.map_err(|e| check(&expired, e))?;
+    let (handle, finish, loaded) = entry.map_err(|e| check(&expired, e))?;
+    // Asked outside `with`, which holds the runtime.
+    let pending = runtime.is_job_pending();
+    context
+        .with(|ctx| {
+            let loaded = loaded.restore(&ctx).map_err(engine)?;
+            loaded
+                .call::<_, ()>((pending,))
+                .catch(&ctx)
+                .map_err(|e| ("EngineError", e.to_string()))
+        })
+        .map_err(|e| check(&expired, e))?;
+    deadline.set(u64::MAX);
 
     loop {
         let Ok(frame) = read_frame(&mut *pipe(0), limit) else {

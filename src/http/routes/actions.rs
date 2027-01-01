@@ -1,3 +1,4 @@
+use crate::js::{ready, worker::Budget};
 use crate::{
     auth::{Caller, SessionBinding},
     data::{
@@ -191,7 +192,11 @@ async fn invoke(
 
 /// Runs an authorized or refused call to its end.
 pub(crate) async fn execute(state: &AppState, action: Action) -> ApiResult<Response> {
-    let prepared = state.db(move |db| action.prepare(db)).await?;
+    let needs = action.needs_worker();
+    let prepared = ready::db(state, Budget::Transaction, needs, move |db, ready| {
+        action.prepare(db, ready)
+    })
+    .await?;
     match prepared {
         Prepared::Completed(response) => Ok(response),
         Prepared::Async(action) => tokio::task::spawn_blocking(move || action.invoke())

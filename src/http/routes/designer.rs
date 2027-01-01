@@ -19,7 +19,7 @@ use axum::{Extension, Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 pub(super) const DESIGNER_BODY: usize = 20 * 1024 * 1024;
@@ -1306,42 +1306,96 @@ async fn validate_change_set(
         .await
 }
 
+/// The functions whose grants the code of a diff item runs with: the function
+/// itself when it is changed or removed, and for a function extension its
+/// target, now and after the change.
+fn runs_as<'a>(
+    item: &'a meta::ArtifactDiff,
+    stored: &'a [Value],
+    candidate: &'a [Value],
+) -> BTreeSet<&'a str> {
+    match item.kind.as_str() {
+        "function" if item.op != "create" => BTreeSet::from([item.name.as_str()]),
+        "functionExtension" => stored
+            .iter()
+            .chain(candidate)
+            .filter(|artifact| {
+                artifact["kind"] == "functionExtension" && artifact["name"] == item.name.as_str()
+            })
+            .filter_map(|artifact| artifact["function"].as_str())
+            .collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// The encrypted fields, as `table.field`, that a function holds now.
+fn held_fields(db: &Connection, function: &str) -> rusqlite::Result<Vec<String>> {
+    Ok(crate::data::secrets::list_grants(db, function)?
+        .iter()
+        .map(|(table, field, _)| format!("{table}.{field}"))
+        .collect())
+}
+
+/// Whether a function the change touches now holds other fields than the preview
+/// saw. A preview stored without them passes only while its functions hold none.
+pub(super) fn function_fields_changed(
+    db: &Connection,
+    diff: &[meta::ArtifactDiff],
+    stored: &[Value],
+    candidate: &[Value],
+    seen: &BTreeMap<String, Vec<String>>,
+) -> rusqlite::Result<bool> {
+    let mut names: BTreeSet<&str> = diff
+        .iter()
+        .flat_map(|item| runs_as(item, stored, candidate))
+        .collect();
+    names.extend(seen.keys().map(String::as_str));
+    for name in names {
+        let now = held_fields(db, name)?;
+        if seen.get(name).map_or(&[][..], Vec::as_slice) != now {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A change of code, or a removal, of a function that holds named encrypted
-/// fields is high risk. The warning names the fields, so the reviewer sees what
-/// the function may reach. Package imports go through the same preview.
+/// fields is high risk, and so is one of an extension of it. The warning names
+/// the fields, so the reviewer sees what the code may reach. Package imports go
+/// through the same preview.
 pub(super) fn mark_secret_functions(
     db: &Connection,
     preview: &mut meta::ChangeSetPreview,
+    stored: &[Value],
     owner: bool,
 ) -> ApiResult<()> {
+    let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut warned = BTreeSet::new();
     for diff in preview.diff.iter_mut() {
-        if diff.kind != "function" || diff.op == "create" {
-            continue;
+        let mut marked = Vec::new();
+        for function in runs_as(diff, stored, &preview.candidate_artifacts) {
+            let names = held_fields(db, function).map_err(|_| ApiError::internal())?;
+            if !names.is_empty() {
+                marked.push((function.to_string(), names.join(", ")));
+            }
+            seen.insert(function.to_string(), names);
         }
-        let grants =
-            crate::data::secrets::list_grants(db, &diff.name).map_err(|_| ApiError::internal())?;
-        if grants.is_empty() {
-            continue;
+        for (function, names) in marked {
+            diff.high_risk = Some(true);
+            // Only the Master Admin may learn which fields were named.
+            if !owner || !warned.insert(function.clone()) {
+                continue;
+            }
+            preview.warnings.push(meta::SchemaDiagnostic {
+                path: format!("/operations/{}", diff.name),
+                code: "secret_field_function".into(),
+                message: format!(
+                    "Function '{function}' may read and write the encrypted fields {names}. This change is high risk."
+                ),
+            });
         }
-        diff.high_risk = Some(true);
-        // Only the Master Admin may learn which fields were named.
-        if !owner {
-            continue;
-        }
-        let names: Vec<String> = grants
-            .iter()
-            .map(|(table, field, _)| format!("{table}.{field}"))
-            .collect();
-        preview.warnings.push(meta::SchemaDiagnostic {
-            path: format!("/operations/{}", diff.name),
-            code: "secret_field_function".into(),
-            message: format!(
-                "Function '{}' may read and write the encrypted fields {}. This change is high risk.",
-                diff.name,
-                names.join(", ")
-            ),
-        });
     }
+    preview.function_fields = seen;
     Ok(())
 }
 
@@ -1582,7 +1636,7 @@ fn prepare_preview(
                 message: error.error,
             }));
     }
-    mark_secret_functions(db, &mut preview, caller.is_owner && !staging)?;
+    mark_secret_functions(db, &mut preview, stored, caller.is_owner && !staging)?;
     Ok(preview)
 }
 
@@ -1869,8 +1923,14 @@ fn commit_confirmed(
             if !still_allowed(db_state, tx, caller, stored, after, change) {
                 return false;
             }
-            let signed_in = signed_in_now(tx, caller, session);
-            signed_in
+            let seen = &body.1;
+            let current = signed_in_now(tx, caller, session).and_then(|()| {
+                if function_fields_changed(tx, &seen.diff, stored, after, &seen.function_fields)? {
+                    return Err(stale_preview());
+                }
+                Ok(())
+            });
+            current
                 .map_err(|error| *lost.borrow_mut() = Some(error))
                 .is_ok()
         },
@@ -2537,6 +2597,7 @@ fn apply_candidate(
         schema_effects: schema_effects(&before, &after),
         destructive: false,
         candidate_artifacts: after,
+        function_fields: Default::default(),
     };
     seam::run(&state.instance.state_dir, "designer", db);
     let applied = store(state).apply_checked_with(

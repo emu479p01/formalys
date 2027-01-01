@@ -1,4 +1,4 @@
-use super::{host_api::DataHost, worker};
+use super::{host_api::DataHost, ready::Ready, worker};
 use crate::data::{DataError, DataEvent, DataPolicy, FieldEncryption, Record};
 use crate::meta::Registry;
 use formalys_js::{Dispatch, ScriptError, Worker};
@@ -17,6 +17,8 @@ pub(crate) struct ScriptHooks<'a> {
 
 enum WorkerSource<'a> {
     Unloaded,
+    /// The worker loaded ahead of this write did not load.
+    Broken,
     Owned(Option<Box<worker::WorkerLease>>),
     Nested {
         worker: &'a mut Worker,
@@ -43,6 +45,17 @@ impl<'a> ScriptHooks<'a> {
             policy,
             crypto,
             source: RefCell::new(WorkerSource::Unloaded),
+        }
+    }
+
+    /// Takes the worker loaded ahead of this write, if it has this revision's
+    /// code. Otherwise the first handler loads one.
+    pub(crate) fn give(&mut self, ready: Option<Ready>) {
+        if let Some(ready) = ready.filter(|ready| ready.fits(self.registry)) {
+            *self.source.get_mut() = match ready.into_worker() {
+                Ok(worker) => WorkerSource::Owned(worker.map(Box::new)),
+                Err(_) => WorkerSource::Broken,
+            };
         }
     }
 
@@ -106,10 +119,20 @@ impl<'a> ScriptHooks<'a> {
             .source
             .try_borrow_mut()
             .map_err(|_| DataError::Internal)?;
-        if matches!(*source, WorkerSource::Unloaded) {
+        if matches!(*source, WorkerSource::Unloaded | WorkerSource::Broken) {
             if self.registry.all_scripts().is_empty() {
                 *source = WorkerSource::Owned(None);
                 return Ok(());
+            }
+            // No handler would run, so no worker is needed.
+            let name = event.map(DataEvent::script_name);
+            if let Some(listens) = self.registry.script_cache().listens()
+                && !listens.handles(table, name)
+            {
+                return Ok(());
+            }
+            if matches!(*source, WorkerSource::Broken) {
+                return Err(DataError::Internal);
             }
             *source = WorkerSource::Owned(
                 worker::load(self.registry, worker::Budget::Hook)
@@ -135,7 +158,7 @@ impl<'a> ScriptHooks<'a> {
                     });
                 (&mut **worker, handle)
             }
-            WorkerSource::Unloaded => return Err(DataError::Internal),
+            WorkerSource::Unloaded | WorkerSource::Broken => return Err(DataError::Internal),
         };
         let table_meta = self.registry.table(table).ok_or(DataError::NotFound)?;
         let mut visible = record.clone();

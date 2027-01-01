@@ -4,6 +4,7 @@ use crate::auth::Caller;
 use crate::data::{DataError, DataOp, DataPolicy, Engine, open_crypto};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
+use crate::js::ready::{self, WriteOp};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -45,7 +46,7 @@ pub(crate) fn map_error(error: DataError) -> ApiError {
     }
 }
 
-fn policy<'a>(
+pub(crate) fn policy<'a>(
     db: &rusqlite::Connection,
     state: &'a AppState,
     caller: &'a Caller,
@@ -109,23 +110,24 @@ async fn create_record(
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            crate::data::tx::in_transaction(db, |conn| {
-                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
-                    .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = PolicyGrants {
-                    registry: registry.as_ref(),
-                };
-                let policy = policy(conn, &db_state, &caller, &grants)?;
-                let engine = Engine::new(conn, &registry, &policy, &crypto);
-                engine.create(&table, &body)
-            })
-            .map(|record| (StatusCode::CREATED, Json(Value::Object(record))))
-            .map_err(map_error)
+    let writes = ready::writes(&table, WriteOp::Create, Some(&body));
+    ready::write(&state, &caller.clone(), writes, move |db, ready| {
+        crate::data::tx::in_transaction(db, |conn| {
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                .map_err(|_| DataError::Internal)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
+            let grants = PolicyGrants {
+                registry: registry.as_ref(),
+            };
+            let policy = policy(conn, &db_state, &caller, &grants)?;
+            let mut engine = Engine::new(conn, &registry, &policy, &crypto);
+            engine.script_hooks.give(ready);
+            engine.create(&table, &body)
         })
-        .await
+        .map(|record| (StatusCode::CREATED, Json(Value::Object(record))))
+        .map_err(map_error)
+    })
+    .await
 }
 
 async fn update_record(
@@ -135,24 +137,25 @@ async fn update_record(
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            crate::data::tx::in_transaction(db, |conn| {
-                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
-                    .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = PolicyGrants {
-                    registry: registry.as_ref(),
-                };
-                let policy = policy(conn, &db_state, &caller, &grants)?;
-                let engine = Engine::new(conn, &registry, &policy, &crypto);
-                let id = engine.route_id(&table, DataOp::Update, &id)?;
-                engine.update(&table, id, &body)
-            })
-            .map(|record| Json(Value::Object(record)))
-            .map_err(map_error)
+    let writes = ready::writes(&table, WriteOp::Update, Some(&body));
+    ready::write(&state, &caller.clone(), writes, move |db, ready| {
+        crate::data::tx::in_transaction(db, |conn| {
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                .map_err(|_| DataError::Internal)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
+            let grants = PolicyGrants {
+                registry: registry.as_ref(),
+            };
+            let policy = policy(conn, &db_state, &caller, &grants)?;
+            let mut engine = Engine::new(conn, &registry, &policy, &crypto);
+            engine.script_hooks.give(ready);
+            let id = engine.route_id(&table, DataOp::Update, &id)?;
+            engine.update(&table, id, &body)
         })
-        .await
+        .map(|record| Json(Value::Object(record)))
+        .map_err(map_error)
+    })
+    .await
 }
 
 async fn delete_record(
@@ -161,24 +164,25 @@ async fn delete_record(
     Path((table, id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            crate::data::tx::in_transaction(db, |conn| {
-                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
-                    .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = PolicyGrants {
-                    registry: registry.as_ref(),
-                };
-                let policy = policy(conn, &db_state, &caller, &grants)?;
-                let engine = Engine::new(conn, &registry, &policy, &crypto);
-                let id = engine.route_id(&table, DataOp::Delete, &id)?;
-                engine.delete(&table, id)
-            })
-            .map(|_| Json(json!({ "ok": true })))
-            .map_err(map_error)
+    let writes = ready::writes(&table, WriteOp::Delete, None);
+    ready::write(&state, &caller.clone(), writes, move |db, ready| {
+        crate::data::tx::in_transaction(db, |conn| {
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                .map_err(|_| DataError::Internal)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
+            let grants = PolicyGrants {
+                registry: registry.as_ref(),
+            };
+            let policy = policy(conn, &db_state, &caller, &grants)?;
+            let mut engine = Engine::new(conn, &registry, &policy, &crypto);
+            engine.script_hooks.give(ready);
+            let id = engine.route_id(&table, DataOp::Delete, &id)?;
+            engine.delete(&table, id)
         })
-        .await
+        .map(|_| Json(json!({ "ok": true })))
+        .map_err(map_error)
+    })
+    .await
 }
 
 async fn create_draft(
@@ -189,22 +193,24 @@ async fn create_draft(
 ) -> ApiResult<Json<Value>> {
     let body = body.map(|Json(value)| value).unwrap_or(json!({}));
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            crate::data::tx::in_transaction(db, |conn| {
-                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
-                    .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = PolicyGrants {
-                    registry: registry.as_ref(),
-                };
-                let policy = policy(conn, &db_state, &caller, &grants)?;
-                Engine::new(conn, &registry, &policy, &crypto).create_draft(&table, &body)
-            })
-            .map(Json)
-            .map_err(map_error)
+    let writes = ready::writes(&table, WriteOp::Draft, None);
+    ready::write(&state, &caller.clone(), writes, move |db, ready| {
+        crate::data::tx::in_transaction(db, |conn| {
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                .map_err(|_| DataError::Internal)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
+            let grants = PolicyGrants {
+                registry: registry.as_ref(),
+            };
+            let policy = policy(conn, &db_state, &caller, &grants)?;
+            let mut engine = Engine::new(conn, &registry, &policy, &crypto);
+            engine.script_hooks.give(ready);
+            engine.create_draft(&table, &body)
         })
-        .await
+        .map(Json)
+        .map_err(map_error)
+    })
+    .await
 }
 
 async fn save_draft(
@@ -214,22 +220,24 @@ async fn save_draft(
     Json(body): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let db_state = state.clone();
-    state
-        .db(move |db| {
-            crate::data::tx::in_transaction(db, |conn| {
-                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
-                    .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = PolicyGrants {
-                    registry: registry.as_ref(),
-                };
-                let policy = policy(conn, &db_state, &caller, &grants)?;
-                Engine::new(conn, &registry, &policy, &crypto).save_draft(&table, &token, &body)
-            })
-            .map(|record| (StatusCode::CREATED, Json(Value::Object(record))))
-            .map_err(map_error)
+    let writes = ready::writes(&table, WriteOp::Create, Some(&body));
+    ready::write(&state, &caller.clone(), writes, move |db, ready| {
+        crate::data::tx::in_transaction(db, |conn| {
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
+                .map_err(|_| DataError::Internal)?;
+            let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
+            let grants = PolicyGrants {
+                registry: registry.as_ref(),
+            };
+            let policy = policy(conn, &db_state, &caller, &grants)?;
+            let mut engine = Engine::new(conn, &registry, &policy, &crypto);
+            engine.script_hooks.give(ready);
+            engine.save_draft(&table, &token, &body)
         })
-        .await
+        .map(|record| (StatusCode::CREATED, Json(Value::Object(record))))
+        .map_err(map_error)
+    })
+    .await
 }
 
 async fn list_filters(

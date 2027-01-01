@@ -228,12 +228,16 @@
 
   const PRE_EVENTS = ['onValidating', 'onInserting', 'onUpdating', 'onDeleting'];
   const handlers = new Map();
+  // Told to the parent after loading. A list of its own, so that it does not
+  // depend on methods a script may replace.
+  const listened = { events: [], hooks: [] };
   const events = Object.freeze({
     on(table, event, handler) {
       rejectAsync(handler, table + '.' + event);
       const key = `${table}.${event}`;
       if (!handlers.has(key)) handlers.set(key, []);
       handlers.get(key).push(handler);
+      listened.events[listened.events.length] = key;
     },
   });
   const hookSets = new Map();
@@ -242,6 +246,7 @@
       for (const [name, fn] of Object.entries(set)) if (fn) rejectAsync(fn, table + '.' + name);
       if (!hookSets.has(table)) hookSets.set(table, []);
       hookSets.get(table).push(set);
+      listened.hooks[listened.hooks.length] = `${table}`;
     },
   });
   // A function whose code was not sent with the program is fetched and compiled
@@ -791,7 +796,10 @@
   }
 
   const registered = [...actions.keys()].map((name) => ({ name, mode: modes.get(name) ?? 'transactional' }));
-  io.send(stringify({ t: 'loaded', errors: loadErrors, actions: registered, logs }));
-  logs = [];
-  return { handle, finish };
+  // With a promise still waiting, a script may yet register more: say nothing.
+  function loaded(pending) {
+    io.send(stringify({ t: 'loaded', errors: loadErrors, actions: registered, listens: pending ? null : listened, logs }));
+    logs = [];
+  }
+  return { handle, finish, loaded };
 })

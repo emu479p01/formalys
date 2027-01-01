@@ -467,6 +467,7 @@ export const EN_MESSAGES = {
   'ui.settings.apps.removal.removing': 'The backup is ready. Removing {app}…',
   'ui.settings.apps.removal.removed': '{app} is removed.',
   'ui.settings.apps.removal.backupRequired': 'The server did not accept the backup: a removal needs a verified backup from the last 15 minutes that holds this application. Try the removal again to make a new one.',
+  'ui.settings.apps.removal.changed': 'The application or the workspace changed after you opened this. Nothing was removed. Check what it holds now and type the name again.',
   'ui.settings.apps.removal.backupName': 'Backup: {name}',
   'ui.settings.apps.removal.backupFailed': 'The backup did not finish, so {app} was not removed.',
   'ui.settings.apps.removal.refused': '{app} was not removed.',
