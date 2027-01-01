@@ -1422,10 +1422,12 @@ async fn entity_preview(
     multipart: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> ApiResult<Json<Value>> {
     let check = name.clone();
-    let def = with_engine(&state, caller.clone(), move |engine, _| {
+    // The workspace the definition comes from: only into it is the file staged.
+    let (def, stamp) = with_engine(&state, caller.clone(), move |engine, conn| {
         let def = entity_of(engine, &check)?;
         entity_write_access(engine, &def)?;
-        Ok(def)
+        let stamp = crate::meta::workspace_stamp(conn).map_err(|_| DataError::Internal)?;
+        Ok((def, stamp))
     })
     .await?;
     let mut multipart =
@@ -1482,8 +1484,17 @@ async fn entity_preview(
     let entity = def.name.clone();
     let stored_id = id.clone();
     let stored_path = path.to_string_lossy().into_owned();
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
+            crate::auth::recheck::seam::run(&state_dir, "entity_stage", db);
+            if crate::meta::workspace_stamp(db)? != stamp {
+                let _ = std::fs::remove_file(&stored_path);
+                return Err(ApiError::conflict(
+                    "stale_revision",
+                    "Workspace changed; upload the file again",
+                ));
+            }
             cleanup_entity_jobs(db, &jobs_dir_for(&stored_path)).map_err(map_error)?;
             db.execute(
                 "INSERT INTO FW_DataJob(jobId, type, entityName, status, requestedBy, inputPath, createdAt, modifiedAt)
@@ -1724,7 +1735,12 @@ async fn entity_commit(
                 ]
             })
             .collect();
-        let (results, after) = with_writer(&state, caller.clone(), writes, move |engine, conn| {
+        let written = with_writer(&state, caller.clone(), writes, move |engine, conn| {
+            // The job ends when its app is replaced: nothing goes into the new one.
+            let running = xch::job_status(conn, &job_id)?.is_some_and(|(_, s)| s == "running");
+            if !running {
+                return Err(DataError::Internal);
+            }
             let mut out = Vec::new();
             for (index, key, document) in batch {
                 match document {
@@ -1755,7 +1771,11 @@ async fn entity_commit(
             xch::save_progress(conn, &job_id, &after).map_err(|_| DataError::Internal)?;
             Ok((out, after))
         })
-        .await?;
+        .await;
+        let (results, after) = match written {
+            Ok(written) => written,
+            Err(error) => return Err(ended_job(&state, &job).await?.unwrap_or(error)),
+        };
         for (index, key, result) in results {
             match result {
                 Ok(outcome) => {
@@ -1824,6 +1844,29 @@ async fn entity_commit(
         "failed": failures.len(),
         "errorFile": error_link,
     })))
+}
+
+/// The answer for a job that something else ended while it was being written.
+async fn ended_job(state: &AppState, job: &str) -> ApiResult<Option<ApiError>> {
+    let id = job.to_string();
+    state
+        .db(move |db| {
+            let (status, error): (String, Option<String>) = db.query_row(
+                "SELECT status, error FROM FW_DataJob WHERE jobId = ?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Ok((status != "running").then(|| {
+                ApiError::conflict(
+                    "stale_revision",
+                    format!(
+                        "Workspace changed; the import stopped. {}",
+                        error.unwrap_or_default()
+                    ),
+                )
+            }))
+        })
+        .await
 }
 
 /// Ends an entity job, removes its staged input, and records the error file path.
