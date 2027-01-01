@@ -467,6 +467,7 @@ export const TH_MESSAGES = {
   'ui.settings.apps.removal.removing': 'สำรองข้อมูลเสร็จแล้ว กำลังลบ {app}…',
   'ui.settings.apps.removal.removed': 'ลบ {app} แล้ว',
   'ui.settings.apps.removal.backupRequired': 'เซิร์ฟเวอร์ไม่รับข้อมูลสำรองนี้ การลบต้องมีข้อมูลสำรองที่ตรวจสอบแล้วภายใน 15 นาทีและมีแอปพลิเคชันนี้อยู่ ลองลบอีกครั้งเพื่อสำรองใหม่',
+  'ui.settings.apps.removal.changed': 'แอปหรือพื้นที่ทำงานเปลี่ยนไปหลังจากคุณเปิดหน้าต่างนี้ ยังไม่มีอะไรถูกลบ โปรดตรวจดูข้อมูลปัจจุบันแล้วพิมพ์ชื่ออีกครั้ง',
   'ui.settings.apps.removal.backupName': 'ข้อมูลสำรอง: {name}',
   'ui.settings.apps.removal.backupFailed': 'การสำรองข้อมูลไม่เสร็จ จึงยังไม่ได้ลบ {app}',
   'ui.settings.apps.removal.refused': 'ยังไม่ได้ลบ {app}',

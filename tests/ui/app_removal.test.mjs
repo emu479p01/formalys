@@ -241,3 +241,51 @@ test('blocked and a refused backup at the last step are explained, with nothing 
   const stale = await last('backup_required', 'Make a new backup first.');
   assert.match(stale, /Sales was not removed\..*did not accept the backup.*15 minutes/);
 });
+
+test('an application that changed after the dialog opened is shown again, without a backup', async () => {
+  const look = (revision, records) => json({
+    app: 'sales', revision, tables: [{ name: 'SALES_Order', records }], attachments: 0, accounts: 0, blockers: [],
+  });
+  const open = async (routes) => {
+    const sent = serve({
+      'GET /api/system/apps-models': [json({ apps: [{ name: 'sales', label: 'Sales' }] })],
+      'POST /api/login': [json({ ok: true })],
+      [`POST ${BACKUPS}`]: [json(job('succeeded'), 202)],
+      ...routes,
+    });
+    const host = document.createElement('div');
+    body.appendChild(host);
+    mountApplicationsSection(host, { state: { user: { id: 13, email: 'o@example.test', isMasterAdmin: true }, meta: {}, context: {} } });
+    for (let i = 0; i < 3; i += 1) await settle();
+    host.byTestId('btn-remove-app-sales').click();
+    for (let i = 0; i < 3; i += 1) await settle();
+    const name = modalRoot.byTestId('app-removal-name');
+    name.value = 'sales';
+    modalRoot.findAll((n) => n.id === 'app-removal-form')[0].dispatch('submit');
+    document.getElementById('reauth-password').value = 'secret';
+    modalRoot.byTestId('reauth-submit').click();
+    for (let i = 0; i < 8; i += 1) await settle();
+    return { host, sent };
+  };
+  const check = ({ host }) => {
+    assert.match(modalRoot.byTestId('app-removal-changed').textContent, /changed after you opened/);
+    assert.match(modalRoot.byTestId('app-removal-tables').textContent, /SALES_Order5/);
+    assert.equal(modalRoot.byTestId('app-removal-name').value || '', '');
+    assert.equal(modalRoot.byTestId('app-removal-confirm').disabled, true);
+    assert.match(host.byTestId('app-removal-refused').textContent, /Sales was not removed\..*changed after you opened/);
+    host.remove();
+    modalRoot.replaceChildren();
+  };
+  const removal = 'GET /api/system/apps/sales/removal';
+
+  const early = await open({ [removal]: [look(4, 1), look(5, 5)] });
+  assert.equal(early.sent.filter((r) => r.key === `POST ${BACKUPS}` || r.key === DELETE).length, 0);
+  check(early);
+
+  const late = await open({
+    [removal]: [look(4, 1), look(4, 1), look(5, 5)],
+    [DELETE]: [refuse(409, 'stale_revision')],
+  });
+  assert.deepEqual(late.sent.find((r) => r.key === DELETE).body, { confirmation: 'sales', backup: 'b-1', revision: 4 });
+  check(late);
+});

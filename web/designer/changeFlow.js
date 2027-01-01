@@ -833,8 +833,10 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
             type: 'button',
             className: 'btn btn-primary',
             'data-testid': 'pkg-revalidate-btn',
-            text: t('ui.designer.review.revalidateBtn'),
+            disabled: busy,
+            text: t(busy ? 'ui.common.loading' : 'ui.designer.review.revalidateBtn'),
             onClick: async () => {
+              if (busy) return;
               busy = true;
               render();
               try {

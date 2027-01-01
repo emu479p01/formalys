@@ -1011,6 +1011,54 @@ async fn only_the_owner_sees_live_encrypted_field_warnings_for_pending_proposals
 }
 
 #[tokio::test]
+async fn a_proposal_approval_asks_again_when_the_named_fields_changed() {
+    let h = Harness::new(Environment::Dev);
+    let (_, token) = h.mint(2, &["sales"], &["inspect", "propose"]).await;
+    let initial = h.submit(&token, vec![code()]).await;
+    assert_eq!(h.approve(1, initial).await.0, StatusCode::OK);
+    let mut changed = code();
+    changed["code"] = json!("return 2;");
+    let grant = "INSERT INTO FW_FunctionSecretField(function_name,table_name,field_name,granted_by)
+        VALUES('SALES_Fn','SALES_Customer','PrivateNote',1)";
+    let pending = h.submit(&token, vec![changed.clone()]).await;
+    h.db().execute(grant, []).unwrap();
+    let (status, body) = h.approve(1, pending).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "stale_revision", "{body}");
+    assert!(!body.to_string().contains("PrivateNote"), "{body}");
+    let (_, inbox) = h.call("GET", INBOX, Some(1), None, Value::Null).await;
+    let item = inbox["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == pending)
+        .unwrap();
+    assert_eq!(item["stale"], true, "{item}");
+    assert_eq!(item["canApprove"], false, "{item}");
+    // A proposal made now names the field, and stops when it is taken away.
+    let named = h.submit(&token, vec![changed.clone()]).await;
+    h.db()
+        .execute("DELETE FROM FW_FunctionSecretField", [])
+        .unwrap();
+    assert_eq!(h.approve(1, named).await.1["code"], "stale_revision");
+    // One stored without the list, as 1.12.0 did, is refused only while fields are held.
+    let old = h.submit(&token, vec![changed]).await;
+    h.db()
+        .execute(
+            "UPDATE FW_AiProposal SET preview_json=json_remove(preview_json,'$.function_fields') WHERE id=?1",
+            [old],
+        )
+        .unwrap();
+    h.db().execute(grant, []).unwrap();
+    assert_eq!(h.approve(1, old).await.1["code"], "stale_revision");
+    h.db()
+        .execute("DELETE FROM FW_FunctionSecretField", [])
+        .unwrap();
+    let (status, body) = h.approve(1, old).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
 async fn pending_proposals_show_redacted_values_and_indirect_deletions() {
     let h = Harness::new(Environment::Dev);
     let (_, token) = h.mint(1, &["sales"], &["inspect", "propose"]).await;

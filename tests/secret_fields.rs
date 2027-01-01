@@ -518,3 +518,91 @@ async fn a_change_of_a_function_with_named_fields_is_high_risk_and_names_them() 
     });
     assert!(warned, "{body}");
 }
+
+/// Previews a change of `READ`: a designer change set, or an import of the
+/// app's own package with other code in the function.
+async fn preview_of_read(app: &axum::Router, owner: &str, package: bool) -> String {
+    let (path, body) = if package {
+        let exported = send(
+            app,
+            "GET",
+            "/api/designer/packages/app/sales/export",
+            None,
+            Some(owner),
+            None,
+        )
+        .await;
+        let mut bundle = exported.json();
+        bundle.as_object_mut().unwrap().remove("checksum");
+        for artifact in bundle["artifacts"].as_array_mut().unwrap() {
+            if artifact["name"] == READ {
+                artifact["code"] = json!("return { changed: true };");
+            }
+        }
+        let packed = formalys::meta::package::pack(bundle).unwrap();
+        (
+            "/api/designer/packages/import/preview",
+            serde_json::from_str(&packed).unwrap(),
+        )
+    } else {
+        let snapshot = send(
+            app,
+            "GET",
+            "/api/designer/snapshot",
+            None,
+            Some(owner),
+            None,
+        )
+        .await
+        .json();
+        (
+            "/api/designer/change-sets/validate",
+            json!({"version": 1, "baseRevision": snapshot["revision"], "source": "designer",
+                "operations": [{"op": "upsert", "kind": "function", "name": READ,
+                    "artifact": function(READ, "return { changed: true };")}]}),
+        )
+    };
+    let preview = send(app, "POST", path, Some(body), Some(owner), None).await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.json());
+    preview.json()["previewId"].as_str().unwrap().to_string()
+}
+
+async fn confirm(app: &axum::Router, owner: &str, preview: &str) -> Reply {
+    send(
+        app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(json!({"previewId": preview, "confirmation": true, "confirmHighRisk": true})),
+        Some(owner),
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_confirmation_asks_again_when_the_named_fields_changed() {
+    for (label, package) in [("secret-moved-set", false), ("secret-moved-pkg", true)] {
+        let (_dir, app, owner, _id) = site_with_functions(label).await;
+        // No field at the preview, one at the confirmation.
+        let preview = preview_of_read(&app, &owner, package).await;
+        grant(&app, &owner, READ, "SALES_Customer", "secret").await;
+        let reply = confirm(&app, &owner, &preview).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.json());
+        assert_eq!(reply.json()["code"], "stale_revision");
+        assert!(!reply.json().to_string().contains("secret"), "{label}");
+        // Another one added.
+        let preview = preview_of_read(&app, &owner, package).await;
+        grant(&app, &owner, READ, "SALES_Vault", "token").await;
+        let reply = confirm(&app, &owner, &preview).await;
+        assert_eq!(reply.json()["code"], "stale_revision", "{label}");
+        // One taken away.
+        let preview = preview_of_read(&app, &owner, package).await;
+        revoke(&app, &owner, READ, "SALES_Vault", "token").await;
+        let reply = confirm(&app, &owner, &preview).await;
+        assert_eq!(reply.json()["code"], "stale_revision", "{label}");
+        // The same fields as shown.
+        let preview = preview_of_read(&app, &owner, package).await;
+        let reply = confirm(&app, &owner, &preview).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    }
+}

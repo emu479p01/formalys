@@ -27,6 +27,7 @@ function refusalLines({ code, message }) {
   if (code === 'backup_required') return [t('ui.settings.apps.removal.backupRequired')];
   // The server joins the blockers with "; ".
   if (code === 'blocked') return [t('ui.settings.apps.removal.blocked'), ...String(message).split('; ')];
+  if (code === 'stale_revision') return [t('ui.settings.apps.removal.changed')];
   return [message];
 }
 
@@ -38,6 +39,7 @@ function refusalLines({ code, message }) {
 export async function runAppRemoval({
   app,
   confirmation,
+  revision,
   email,
   onBackup = () => {},
   onRemoving = () => {},
@@ -46,6 +48,16 @@ export async function runAppRemoval({
 }) {
   const quiet = { notifyUnauthorized: false };
   const failed = (message) => ({ kind: 'backupFailed', message });
+  const url = `/api/system/apps/${encodeURIComponent(app)}`;
+  const seen = revision === undefined ? {} : { revision };
+  if (revision !== undefined) {
+    // A change made since the dialog was opened is told before a backup is made.
+    // Without an answer the server decides at the removal.
+    const now = await api.get(`${url}/removal`, quiet).catch(() => null);
+    if (now?.revision !== undefined && now.revision !== revision) {
+      return { kind: 'refused', code: 'stale_revision', message: '', backup: '' };
+    }
+  }
   let job;
   try {
     const res = await runWithReauth(email, () => api.post('/api/system/backups', {}, quiet));
@@ -76,8 +88,8 @@ export async function runAppRemoval({
   onRemoving(name);
   try {
     const res = await runWithReauth(email, () => api.delete(
-      `/api/system/apps/${encodeURIComponent(app)}`,
-      { confirmation, backup: name },
+      url,
+      { confirmation, backup: name, ...seen },
       quiet,
     ));
     if (res?.ok !== true) return { kind: 'unknown', backup: name };
@@ -182,7 +194,7 @@ export function mountApplicationsSection(container, {
     announce(lines.filter(Boolean).join(' '));
   }
 
-  async function startRemoval(app, confirmation) {
+  async function startRemoval(app, confirmation, revision) {
     const run = {
       account, app: app.name, label: app.label || app.name, job: null, removing: false, outcome: null,
     };
@@ -192,6 +204,7 @@ export function mountApplicationsSection(container, {
     run.outcome = await runAppRemoval({
       app: app.name,
       confirmation,
+      revision,
       email,
       isStopped: () => accountIdentityKey(state.user) !== account,
       onBackup: (job) => { run.job = job; redraw(); },
@@ -202,9 +215,13 @@ export function mountApplicationsSection(container, {
     if (run.outcome.kind === 'removed' && accountIdentityKey(state.user) === account) {
       await reloadMetadata?.({ render: removalView !== null });
     }
+    // The app changed since it was looked at: show what it holds now and ask again.
+    if (run.outcome.code === 'stale_revision' && !cancelled && mine() === run) {
+      openRemoveDialog(app, { changed: true });
+    }
   }
 
-  function openRemoveDialog(app) {
+  function openRemoveDialog(app, { changed = false } = {}) {
     const label = app.label || app.name;
     const bodyHost = el('div', { className: 'form-stack', 'data-testid': 'app-removal-dialog' }, [
       el('p', { className: 'muted-text', text: t('ui.common.loading') }),
@@ -228,6 +245,7 @@ export function mountApplicationsSection(container, {
     let closeModal = () => {};
     let closed = false;
     let sending = false;
+    let revision;
     const matches = () => nameInput.value.trim() === app.name;
     nameInput.addEventListener('input', () => { confirmBtn.disabled = !matches(); });
     const form = el('form', {
@@ -239,7 +257,7 @@ export function mountApplicationsSection(container, {
         sending = true;
         const confirmation = nameInput.value.trim();
         closeModal('confirm');
-        if (await promptFreshSignIn(email)) await startRemoval(app, confirmation);
+        if (await promptFreshSignIn(email)) await startRemoval(app, confirmation, revision);
       },
     }, [bodyHost]);
 
@@ -257,6 +275,12 @@ export function mountApplicationsSection(container, {
     api.get(`/api/system/apps/${encodeURIComponent(app.name)}/removal`).then((info) => {
       if (closed) return;
       clearNode(bodyHost);
+      revision = info?.revision;
+      if (changed) {
+        bodyHost.appendChild(el('div', {
+          className: 'banner banner-warning', role: 'alert', 'data-testid': 'app-removal-changed',
+        }, el('div', { className: 'banner-body', text: t('ui.settings.apps.removal.changed') })));
+      }
       const tables = Array.isArray(info?.tables) ? info.tables : [];
       const blockers = Array.isArray(info?.blockers) ? info.blockers : [];
       bodyHost.appendChild(el('p', { className: 'card-desc', text: t('ui.settings.apps.removal.intro', { app: label }) }));
