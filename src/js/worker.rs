@@ -152,7 +152,8 @@ impl ScriptCache {
         let _ = self.listens.set(listens);
     }
 
-    /// Only a worker that loaded everything tells.
+    /// Only a worker that loaded everything tells, and only where loaded workers
+    /// are kept ready.
     fn learn(&self, worker: &Worker, errors: &[LoadError]) {
         if errors.is_empty()
             && let Some(listens) = worker.listens()
@@ -344,8 +345,10 @@ fn start(
         }
         None => spawn(&command, program.clone(), budget)?,
     };
-    cache.learn(&worker, &errors);
     if keeps {
+        // Only here: with less code every write loads its own worker, and what a
+        // script registers may differ from one load to the next.
+        cache.learn(&worker, &errors);
         ScriptCache::fill(cache, command, program);
     }
     Ok(Some((
