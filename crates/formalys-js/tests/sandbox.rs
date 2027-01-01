@@ -1069,6 +1069,105 @@ fn extends_is_a_keyword_only_where_a_class_extends_another() {
 }
 
 #[test]
+fn a_property_named_extends_does_not_change_how_a_class_body_is_read() {
+    for code in [
+        "class C extends bases.class.extends {}\n/process/.test('x');",
+        "class C extends bases?.class.extends {} /process/.test('x');",
+        "class C extends bases.class?.extends {}\n/process/.test('x');",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+    for code in [
+        "return class extends bases.class.extends {} / process / 2;",
+        "class C extends bases.class.extends { m() { process } }",
+        "class C extends bases.class.extends { x = process }",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("line 1: process"),
+            "{code}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_class_or_function_after_of_in_a_for_head_is_a_value() {
+    for code in [
+        "for (const x of class {} / process / 2) {}",
+        "for (x of class Named { m() {} } / process / 2) {}",
+        "for (const [a] of class {} / process / 2) {}",
+        "for ({ a } of class extends Object {} / process / 2) {}",
+        "for (a.b of class {} / process / 2) {}",
+        "for (const of of class {} / process / 2) {}",
+        "async function f() { for await (const x of class {} / process / 2) {} }",
+        "for (const x of function () {} / process / 2) {}",
+        "for (const x of async function () {} / process / 2) {}",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("line 1: process"),
+            "{code}: {errors:?}"
+        );
+    }
+    for code in [
+        "for (const x of class {}) /process/.test(x);",
+        "for (const x of [class {}]) { class A {} /process/.test(x); }",
+        // Here `of` is only a name, and the next line starts a declaration.
+        "let of = 1, y = of\nclass A {}\n/process/.test('x');",
+        "if (args) of\nclass A {}\n/process/.test('x');",
+        "for (;;) { a.of\nclass A {}\n/process/.test('x'); }",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+}
+
+#[test]
+fn a_field_named_class_opens_no_class() {
+    for code in [
+        "class A { class\nm() { process } }",
+        "class A { static class\nm() { process } }",
+        "class A { a; class\nm() { process } }",
+        "class A { a = 1\nclass\nm() { process } }",
+        "class A { n() {}\nclass\nm() { process } }",
+        "class A { class\nstatic { process } }",
+        "class A { class\nb = { process } }",
+        "class A { x = class B { class\nm() { process } } }",
+        "class A { class; m() { process } }",
+        "class A { class = 1\nm() { process } }",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("process"),
+            "{code}: {errors:?}"
+        );
+    }
+    for code in [
+        "class A { class\nprocess() {} }",
+        "class A { class\nprocess\n}",
+        "class A { class\nm() {}\nprocess() {} }",
+        "class A { class\nm() {} }\n/process/.test('x');",
+        "class A { static x = 1; static { class B {} /process/.test('x'); } }",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert_eq!(errors, Vec::<String>::new(), "{code}");
+    }
+    // After `=`, `*` and the like, `class` still starts an expression on its own line.
+    for code in [
+        "class A { x =\nclass {} / process / 1 }",
+        "class A { x = 2 *\nclass {} / process / 1 }",
+        "class A { x = class\nB {} / process / 1 }",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("process"),
+            "{code}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn a_line_after_break_or_continue_may_start_with_a_regular_expression() {
     for code in [
         "for (;;) { break\n/process/.test('x'); }",
