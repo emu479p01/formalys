@@ -723,8 +723,10 @@ async fn list_proposals(
                 } else {
                     Value::Null
                 };
+                // Only for the Master Admin: the grants are theirs alone to know.
                 stale = stale
                     || pending
+                        && owner
                         && designer::function_fields_changed(
                             db,
                             &proposal.preview.public.diff,

@@ -1021,7 +1021,21 @@ async fn a_proposal_approval_asks_again_when_the_named_fields_changed() {
     let grant = "INSERT INTO FW_FunctionSecretField(function_name,table_name,field_name,granted_by)
         VALUES('SALES_Fn','SALES_Customer','PrivateNote',1)";
     let pending = h.submit(&token, vec![changed.clone()]).await;
+    // Someone who is not Master Admin learns nothing of grants from the list.
+    let seen = async |user| {
+        let (_, inbox) = h.call("GET", INBOX, Some(user), None, Value::Null).await;
+        let item = inbox["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == pending)
+            .unwrap();
+        (item["stale"].clone(), item["canApprove"].clone())
+    };
+    let before = seen(3).await;
     h.db().execute(grant, []).unwrap();
+    assert_eq!(seen(3).await, before);
+    assert_eq!(before.0, false);
     let (status, body) = h.approve(1, pending).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "stale_revision", "{body}");
