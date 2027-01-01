@@ -316,6 +316,69 @@ async fn a_committed_preview_cannot_be_replayed() {
 }
 
 #[tokio::test]
+async fn a_staged_import_ends_when_its_app_is_replaced() {
+    let h = harness().await;
+    create_order(&h, "R-1", "pen").await;
+    let bytes = export_zip(&h).await;
+    let (status, body) = preview(&h, owner(), "orders.zip", &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let preview_id = body["previewId"].clone();
+    let (_, snapshot) = send(
+        &h.app,
+        "GET",
+        "/api/designer/snapshot",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    let artifacts = [
+        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","titleField":"code","fields":[{"name":"code","type":"string","mandatory":true},{"name":"qty","type":"int"}]}),
+        json!({"kind":"table","name":"SALES_OrderLine","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"order","type":"reference","reference":{"table":"SALES_Order","onDelete":"cascade"}},{"name":"item","type":"string"},{"name":"qty","type":"int"}]}),
+        json!({"kind":"dataEntity","name":"SALES_OrderEntity","app":"sales","model":"Custom","layer":"CUS","rootTable":"SALES_Order","businessKey":["code"],"fields":["code","qty"],"lines":[{"name":"lines","table":"SALES_OrderLine","parentReference":"order","fields":["item","qty"],"lineKeys":["item"]}]}),
+    ];
+    let mut operations: Vec<Value> = artifacts
+        .iter()
+        .rev()
+        .map(|artifact| json!({"op":"delete","kind":artifact["kind"],"name":artifact["name"]}))
+        .collect();
+    operations.extend(artifacts.iter().map(
+        |artifact| json!({"op":"upsert","kind":artifact["kind"],"name":artifact["name"],"artifact":artifact}),
+    ));
+    let (status, checked) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(json!({"version": 1, "baseRevision": snapshot["revision"], "source": "designer", "operations": operations})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    let (status, applied) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(owner()),
+        Some(json!({"previewId": checked["previewId"], "confirmation": true, "confirmHighRisk": true})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data-entities/SALES_OrderEntity/import/commit",
+        Some(owner()),
+        Some(json!({"previewId": preview_id})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE, "{body}");
+}
+
+#[tokio::test]
 async fn unsafe_package_paths_are_refused() {
     let h = harness().await;
     let manifest = json!({

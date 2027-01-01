@@ -447,7 +447,7 @@ impl MetaStore {
         // A coordinated approval is already reviewed by this point.
         drop_app_access(&tx, stored, &preview.candidate_artifacts, account_id)
             .map_err(ApplyError::Database)?;
-        drop_replaced_app_history(&tx, change_set).map_err(ApplyError::Database)?;
+        drop_replaced_app_history(&tx, stored, change_set).map_err(ApplyError::Database)?;
         crate::ai::data::store::revoke_replaced(&tx, stored, change_set)
             .map_err(ApplyError::Database)?;
         crate::ai::data::store::prune(&tx, &after).map_err(ApplyError::Database)?;
@@ -722,21 +722,42 @@ fn persist_artifacts(tx: &Transaction<'_>, rows: Rows) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Both chats' conversations of an app, with their runs, views and proposed values.
-fn drop_app_history(tx: &Transaction<'_>, app: &str) -> rusqlite::Result<()> {
+/// Both chats' conversations of an app, with their runs, views and proposed
+/// values, and the data imports that wait for a confirmation. `stored` is the
+/// workspace before the change.
+fn drop_app_history(tx: &Transaction<'_>, stored: &[Value], app: &str) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM FW_AiConversation WHERE app=?1", [app])?;
     tx.execute("DELETE FROM FW_AiAssistantConversation WHERE app=?1", [app])?;
+    tx.execute(
+        "DELETE FROM FW_DataPreview WHERE kind='app-data' AND scope=?1",
+        [app],
+    )?;
+    for entity in stored
+        .iter()
+        .filter_map(ArtifactId::of)
+        .filter(|id| id.kind == "dataEntity" && id.app == app)
+    {
+        tx.execute(
+            "UPDATE FW_DataJob SET status='expired', modifiedAt=?2
+             WHERE type='entity-import' AND status='staged' AND entityName=?1",
+            params![entity.name, crate::auth::crypto::now()],
+        )?;
+    }
     Ok(())
 }
 
 /// An app the change deletes and creates again is another app: its history goes too.
-fn drop_replaced_app_history(tx: &Transaction<'_>, change_set: &Value) -> rusqlite::Result<()> {
+fn drop_replaced_app_history(
+    tx: &Transaction<'_>,
+    stored: &[Value],
+    change_set: &Value,
+) -> rusqlite::Result<()> {
     for operation in change_set["operations"].as_array().into_iter().flatten() {
         if operation["op"] == "delete"
             && operation["kind"] == "app"
             && let Some(app) = operation["name"].as_str()
         {
-            drop_app_history(tx, app)?;
+            drop_app_history(tx, stored, app)?;
         }
     }
     Ok(())
@@ -776,7 +797,7 @@ fn drop_app_access(
     let kept = |app: &str| old.contains(app) && new.contains(app);
     let now = crate::auth::crypto::now();
     for app in old.symmetric_difference(&new) {
-        drop_app_history(tx, app)?;
+        drop_app_history(tx, before, app)?;
         crate::ai::data::store::drop_app(tx, app)?;
         tx.execute(
             "UPDATE FW_AiToken
