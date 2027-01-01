@@ -452,6 +452,8 @@ impl MetaStore {
             .map_err(ApplyError::Database)?;
         crate::ai::data::store::prune(&tx, &after).map_err(ApplyError::Database)?;
         tx.commit().map_err(ApplyError::Database)?;
+        let mut after = after;
+        after.keep_scripts_of(&self.snapshot());
         let after = Arc::new(after);
         *self.snapshot.write().unwrap_or_else(|err| err.into_inner()) = after.clone();
         crate::js::worker::warm(&after);

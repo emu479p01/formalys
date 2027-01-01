@@ -155,6 +155,16 @@ async fn a_save_nothing_listens_to_takes_no_worker() {
     }
     assert_eq!(workers(), ready);
     assert_eq!(ahead.loaded.load(Ordering::SeqCst), 0);
+    // A publication that leaves the scripts alone leaves that knowledge too.
+    publish(
+        &app,
+        &owner,
+        json!({"kind":"enum","name":"SALES_Kind","app":"sales","model":"Base","layer":"DEV",
+            "values":[{"name":"First","value":1}]}),
+    )
+    .await;
+    note(&app, &owner).await;
+    assert_eq!(ahead.loaded.load(Ordering::SeqCst), 0);
     named(&app, &owner, "a!").await;
     assert_eq!(ahead.loaded.load(Ordering::SeqCst), 1);
 }

@@ -147,6 +147,11 @@ impl ScriptCache {
         self.listens.get()
     }
 
+    /// For a revision whose scripts are those of a revision that told.
+    pub(crate) fn keep_listens(&self, listens: Listens) {
+        let _ = self.listens.set(listens);
+    }
+
     /// Only a worker that loaded everything tells.
     fn learn(&self, worker: &Worker, errors: &[LoadError]) {
         if errors.is_empty()
