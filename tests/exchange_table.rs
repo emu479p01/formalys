@@ -794,3 +794,269 @@ async fn an_import_whose_job_is_gone_rolls_its_chunk_back() {
     assert!(!status.is_success(), "{body}");
     assert_eq!(batch_count(&h.dir), 0);
 }
+
+// ---- Imports of an application or table that a change removes ----
+
+async fn apply_operations(app: &axum::Router, operations: Value) {
+    let (_, snapshot) = send(
+        app,
+        "GET",
+        "/api/designer/snapshot",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    let (status, checked) = send(
+        app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(json!({"version": 1, "baseRevision": snapshot["revision"], "source": "designer", "operations": operations})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    let (status, applied) = send(
+        app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(owner()),
+        Some(json!({"previewId": checked["previewId"], "confirmation": true, "confirmHighRisk": true})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+}
+
+fn upsert(artifact: Value) -> Value {
+    json!({"op":"upsert","kind":artifact["kind"],"name":artifact["name"],"artifact":artifact})
+}
+
+fn customer_table(label: &str) -> Value {
+    json!({"kind":"table","name":"SALES_Customer","app":"sales","model":"Custom","layer":"CUS","titleField":"name","fields":[{"name":"accountNum","type":"string","label":label},{"name":"name","type":"string","mandatory":true},{"name":"secret","type":"string","encrypted":true}],"indexes":[{"name":"SALES_CustomerAccount","fields":["accountNum"],"unique":true}]})
+}
+
+/// Imports two chunks and applies `operations` between them.
+async fn change_between_chunks(h: &Harness, operations: Value) -> (StatusCode, Value) {
+    use std::sync::{Mutex, mpsc::channel};
+    // A listening script gives each chunk a point between two lock holds.
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Custom","layer":"CUS",
+            "code":"kernel.events.on('SALES_Customer', 'onInserting', () => {});"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (started_in, started) = channel();
+    let (release, release_in) = channel::<()>();
+    let held = Mutex::new((0, started_in, release_in));
+    formalys::js::test_seam::on_ready(&h.dir, move || {
+        let mut held = held.lock().unwrap();
+        held.0 += 1;
+        if held.0 == 2 {
+            held.1.send(()).unwrap();
+            let _ = held.2.recv_timeout(std::time::Duration::from_secs(30));
+        }
+    });
+    let app = h.app.clone();
+    let import = tokio::spawn(async move { commit_batch(&app, &batch_csv(250)).await });
+    tokio::task::spawn_blocking(move || started.recv_timeout(std::time::Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("no second chunk");
+    apply_operations(&h.app, operations).await;
+    release.send(()).unwrap();
+    import.await.unwrap()
+}
+
+fn table_job(dir: &std::path::Path) -> (String, String) {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row(
+            "SELECT status, coalesce(error, '') FROM FW_DataJob WHERE type = 'table-import'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+}
+
+fn assert_stopped(h: &Harness, status: StatusCode, body: &Value, saved: i64) {
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "stale_revision", "{body}");
+    let note = format!("{saved} rows saved");
+    assert!(body["error"].as_str().unwrap().contains(&note), "{body}");
+    let (job, error) = table_job(&h.dir);
+    assert_eq!(job, "failed");
+    assert!(error.contains(&note), "{error}");
+    assert_eq!(batch_count(&h.dir), saved);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_import_stops_when_its_app_is_replaced() {
+    let h = harness().await;
+    let app = json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]});
+    let (status, body) = change_between_chunks(
+        &h,
+        json!([{"op":"delete","kind":"app","name":"sales"}, upsert(app), upsert(customer_table("Account"))]),
+    )
+    .await;
+    assert_stopped(&h, status, &body, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_import_stops_when_its_table_is_deleted() {
+    let h = harness().await;
+    let (status, body) = change_between_chunks(
+        &h,
+        json!([
+            {"op":"delete","kind":"script","name":"SALES_Rules"},
+            {"op":"delete","kind":"table","name":"SALES_Customer"},
+        ]),
+    )
+    .await;
+    assert_stopped(&h, status, &body, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_import_goes_on_when_its_app_and_table_are_updated() {
+    let h = harness().await;
+    let app = json!({"kind":"app","name":"sales","label":"Sales","models":[{"name":"Custom","layer":"CUS"}]});
+    let (status, body) = change_between_chunks(
+        &h,
+        json!([upsert(app), upsert(customer_table("Account number"))]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(table_job(&h.dir).0, "completed");
+    assert_eq!(batch_count(&h.dir), 250);
+}
+
+#[tokio::test]
+async fn a_table_import_ended_after_its_last_chunk_keeps_the_note() {
+    let h = harness().await;
+    formalys::auth::recheck::seam::set(&h.dir, |point, db| {
+        if point == "import_close" {
+            let job: String = db
+                .query_row("SELECT jobId FROM FW_DataJob", [], |row| row.get(0))
+                .unwrap();
+            formalys::data::exchange::interrupt_job(db, &job).unwrap();
+        }
+    });
+    let (status, body) = commit_batch(&h.app, &batch_csv(3)).await;
+    assert_stopped(&h, status, &body, 3);
+}
+
+#[tokio::test]
+async fn a_table_import_goes_on_after_a_publication_elsewhere_while_the_file_was_read() {
+    let h = harness().await;
+    formalys::auth::recheck::seam::set(&h.dir, |point, db| {
+        if point == "table_import" {
+            db.execute_batch("UPDATE FW_Revision SET revision=revision+1")
+                .unwrap();
+        }
+    });
+    let (status, body) = commit_batch(&h.app, &batch_csv(3)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(batch_count(&h.dir), 3);
+}
+
+#[tokio::test]
+async fn a_table_import_ended_while_the_file_was_read_writes_nothing() {
+    let h = harness().await;
+    formalys::auth::recheck::seam::set(&h.dir, |point, db| {
+        if point == "table_import" {
+            let job: String = db
+                .query_row("SELECT jobId FROM FW_DataJob", [], |row| row.get(0))
+                .unwrap();
+            formalys::data::exchange::interrupt_job(db, &job).unwrap();
+        }
+    });
+    let (status, body) = commit_batch(&h.app, &batch_csv(3)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "stale_revision", "{body}");
+    assert_eq!(batch_count(&h.dir), 0);
+}
+
+fn job_count(dir: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM FW_DataJob", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_table_import_whose_file_cannot_be_read_leaves_no_job() {
+    let h = harness().await;
+    let (content_type, body) = multipart(&[("file", Some("a.xlsx"), b"not a workbook")]);
+    let (status, _, _) = raw(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Customer/import/commit",
+        Some(owner()),
+        Some(content_type),
+        body,
+    )
+    .await;
+    assert!(!status.is_success());
+    for _ in 0..200 {
+        if job_count(&h.dir) == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the job stayed");
+}
+
+#[tokio::test]
+async fn a_table_import_that_cannot_be_closed_does_not_stay_running() {
+    let h = harness().await;
+    rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER test_no_close BEFORE UPDATE OF status ON FW_DataJob
+             WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+    let (status, body) = commit_batch(&h.app, &batch_csv(3)).await;
+    assert!(!status.is_success(), "{body}");
+    for _ in 0..200 {
+        if table_job(&h.dir).0 == "failed" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the job stayed {:?}", table_job(&h.dir));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_import_stops_when_its_table_is_created_again_as_it_was() {
+    let h = harness().await;
+    let (status, body) = change_between_chunks(
+        &h,
+        json!([{"op":"delete","kind":"table","name":"SALES_Customer"}, upsert(customer_table("Account"))]),
+    )
+    .await;
+    assert_stopped(&h, status, &body, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_import_goes_on_when_an_unused_lower_layer_is_removed() {
+    let h = harness().await;
+    let app = json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"SYS"},{"name":"Custom","layer":"CUS"}]});
+    let mut lower = customer_table("Account");
+    lower["model"] = json!("Base");
+    lower["layer"] = json!("SYS");
+    apply_operations(&h.app, json!([upsert(app), upsert(lower)])).await;
+    let (status, body) = change_between_chunks(
+        &h,
+        json!([{"op":"delete","kind":"table","name":"SALES_Customer","app":"sales","model":"Base"}]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(batch_count(&h.dir), 250);
+}

@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.13.0](#moving-to-1130)
 - [Moving to 1.12.1](#moving-to-1121)
 - [Moving to 1.12.0](#moving-to-1120)
 - [Moving to 1.11.0](#moving-to-1110)
@@ -23,6 +24,41 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.13.0
+
+1.13.0 keeps schema 11. Update from 1.12.1 in the browser or on the command line; records and settings stay.
+
+- **Translations** that were stored before but had no effect now appear. Look at them in the Designer before you update, and see [Translate an app](translations.md).
+- **Deleting a staged version** needs the 1.13.0 image or Home kit on the server once. An update from the browser does not replace it.
+- **Imports** stop with "Workspace changed" when the table, data entity or application they write to is removed or replaced meanwhile. Records saved before that stay counted in the message.
+- **Reports** whose line tables a person may not read no longer appear in that person's menus. Opening them was refused before.
+- **Rollback to 1.12.1** needs no preparation. 1.12.1 does not show application versions or translated labels.
+
+### Replace the Docker image
+
+For an instance that uses a published image. If you build from the kit, use the 1.13.0 Compose kit instead.
+
+1. Create and verify a backup in **Settings → Backups**, and download it. A backup does not contain the encryption keys: export them with [`key-export`](commands.md#backups-and-keys) and keep them apart.
+2. In the `.env` of that instance, set the image:
+
+   ```bash
+   FORMALYS_IMAGE=ghcr.io/emu479p01/formalys:v1.13.0
+   ```
+
+3. Replace the container:
+
+   ```bash
+   docker compose pull formalys
+   docker compose up -d --no-build --wait formalys
+   ```
+
+4. In **Settings → Updates**, select **Check for updates**, **Download release** and **Apply update**. Skip this when the instance already runs 1.13.0.
+
+> [!WARNING]
+> Do not run `docker compose down -v`: `-v` deletes the volume with your data. Do not change `FORMALYS_INSTANCE` or `FORMALYS_PROJECT`: the instance would start with a new, empty volume.
+
+An image older than 1.1.1 cannot download a release. See [Images before 1.1.1](../deploy/compose/README.md#images-before-111).
 
 ## Moving to 1.12.1
 

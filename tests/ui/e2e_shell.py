@@ -438,6 +438,61 @@ def check_thai(page, origin):
     api_json(page, "PATCH", "/api/me/locale", {"locale": "en"})
 
 
+def switch_language(page, code):
+    page.get_by_test_id("account-menu-trigger").click()
+    page.get_by_test_id("language-switcher").select_option(code)
+
+
+def check_language_switch(page, origin, ids):
+    """An open list, report page and form show translated labels without a reload."""
+    page.set_viewport_size({"width": 1440, "height": 900})
+    apply_artifacts(page, "Translations and a report", [
+        {**SALES, "kind": "report", "name": "SALES_Orders", "label": "Order report", "dataSource": "SALES_Order",
+         "parameters": [{"field": "code", "operator": "from"}, {"field": "code", "operator": "to"}],
+         "bands": [{"kind": "detail", "height": 16, "elements": []}]},
+        {**SALES, "kind": "translation", "name": "SALES_Th", "locale": "th", "resources": {
+            "menu.SALES_Menu.item.g-orders.label": "โต๊ะรับคำสั่งซื้อ",
+            "form.SALES_Form0.label": "คำสั่งซื้อ",
+            "table.SALES_Order.field.code.label": "รหัส",
+            "report.SALES_Orders.label": "รายงานคำสั่งซื้อ",
+            "report.SALES_Orders.parameter.code.from.label": "ตั้งแต่รหัส",
+        }},
+    ])
+    page.reload()
+    open_list(page, origin)
+    page.evaluate("window.stayed = true")
+    title = page.locator("#main-content h1")
+    expect(title).to_have_text("Orders")
+    switch_language(page, "th")
+    expect(title).to_have_text("คำสั่งซื้อ")
+    expect(page.get_by_test_id("view-work-list")).to_contain_text("รหัส")
+    expect(group(page, "โต๊ะรับคำสั่งซื้อ")).to_be_visible()
+    switch_language(page, "en")
+    expect(title).to_have_text("Orders")
+    assert page.evaluate("window.stayed") is True, "the page was loaded again"
+
+    page.goto(f"{origin}/report/SALES_Orders")
+    report = page.get_by_test_id("view-work-report")
+    expect(report).to_contain_text("Code (from)")
+    switch_language(page, "th")
+    expect(title).to_have_text("รายงานคำสั่งซื้อ")
+    expect(report).to_contain_text("ตั้งแต่รหัส")
+    expect(report).to_contain_text("รหัส (ถึง)")
+    switch_language(page, "en")
+
+    # A form with unsaved input keeps it, as before.
+    page.goto(f"{list_url(origin)}/{ids[1]}")
+    field = page.get_by_test_id("field-input-note1")
+    field.wait_for(timeout=10000)
+    field.fill("Typed and not saved")
+    switch_language(page, "th")
+    page.wait_for_load_state("networkidle")
+    assert field.input_value() == "Typed and not saved"
+    switch_language(page, "en")
+    page.wait_for_load_state("networkidle")
+    assert field.input_value() == "Typed and not saved"
+
+
 def main():
     errors = []
     with RealFormalysServer(instance="shell-e2e") as origin:
@@ -474,6 +529,8 @@ def main():
             print("  PASS dialog over menu")
             check_draft_and_panel(page, origin, ids)
             print("  PASS draft and panel")
+            check_language_switch(page, origin, ids)
+            print("  PASS language switch")
             browser.close()
     assert not errors, errors
     print("ALL SHELL E2E TESTS PASSED")

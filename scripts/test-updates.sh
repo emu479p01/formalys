@@ -32,6 +32,8 @@ python3 -B "$repo/tests/upgrade/runner_downloads.py" || p2_die "the updater does
 p2_pass "each download failure has its own reason"
 python3 -B "$repo/tests/upgrade/runner_restore.py" || p2_die "a restore does not survive every failure"
 p2_pass "a restore ends with the old or the restored database after every failure"
+python3 -B "$repo/tests/upgrade/runner_delete.py" || p2_die "a staged release is not deleted safely"
+p2_pass "a staged release is deleted only when nothing needs it"
 
 # current.json must name VERSION with no transaction left pending.
 assert_current() {
@@ -337,6 +339,20 @@ wait_job "$id" || p2_die "fetch did not finish through the live runner"
 unset FORMALYS_TEST_RELEASE_DIR
 p2_pass "browser check and fetch verified release assets through the live runner"
 
+id=$(new_update_id)
+browser_post delete "$id" -H 'Content-Type: application/json' \
+  --data "{\"version\":\"$b\",\"if_current\":\"$a\",\"confirm\":true}"
+wait_job "$id" || p2_die "browser deletion did not finish"
+[[ ! -e $FORMALYS_HOME/releases/$b ]] || p2_die "the browser deletion left the release"
+"$pkg/formalys-home" update-fetch --file "$bundle" >/dev/null
+"$pkg/formalys-home" update-delete "$b" >/dev/null
+[[ ! -e $FORMALYS_HOME/releases/$b ]] || p2_die "update-delete left the release"
+if "$pkg/formalys-home" update-delete "$a" >"$work/error" 2>&1; then
+  p2_die "the running version was deleted"
+fi
+assert_current "$a"
+p2_pass "a staged release is deleted from the browser and the host, and can be fetched again"
+
 # The fixture stands for already-accepted business data in the instance DB.
 # Install it offline and check it after every interruption.
 expect_crash() {
@@ -632,6 +648,9 @@ p2_curl "$FORMALYS_ORIGIN" "$FORMALYS_HOME/tls/ca.crt" -b "$work/cookies" -o "$w
 grep -q '"updates_not_granted"' "$work/no-grant.json" || p2_die "the missing browser grant is not explained"
 p2_pass "the owner is told that browser updates are not allowed yet"
 (cd -- "$compose_pkg" && ./entrypoint.sh update-operator grant) >/dev/null
+(cd -- "$compose_pkg" && ./entrypoint.sh update-fetch --file "$bundle") >/dev/null
+(cd -- "$compose_pkg" && ./entrypoint.sh update-delete "$b") >/dev/null
+[[ ! -e $FORMALYS_HOME/releases/$b ]] || p2_die "Compose-layout update-delete left the release"
 (cd -- "$compose_pkg" && ./entrypoint.sh update-fetch --file "$bundle") >/dev/null
 compose_stop
 (cd -- "$compose_pkg" && ./entrypoint.sh update-apply "$b") >/dev/null

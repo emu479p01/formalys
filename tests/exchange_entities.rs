@@ -409,11 +409,10 @@ async fn a_preview_made_while_the_workspace_changes_is_not_staged() {
     assert_eq!(staged, 0);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_running_import_stops_when_its_app_is_replaced() {
+/// Starts an import of 25 documents and holds it before its second batch.
+async fn held_import(h: &Harness) -> HeldImport {
     use rust_xlsxwriter::Workbook;
     use std::sync::{Mutex, mpsc::channel};
-    let h = harness().await;
     // A listening script gives each batch a point between two lock holds.
     let (status, body) = send(
         &h.app,
@@ -434,7 +433,7 @@ async fn a_running_import_stops_when_its_app_is_replaced() {
         header.write_string(row, 0, format!("B-{row}")).unwrap();
     }
     let bytes = workbook.save_to_buffer().unwrap();
-    let (status, body) = preview(&h, owner(), "orders.xlsx", &bytes).await;
+    let (status, body) = preview(h, owner(), "orders.xlsx", &bytes).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let preview_id = body["previewId"].as_str().unwrap().to_string();
 
@@ -466,6 +465,19 @@ async fn a_running_import_stops_when_its_app_is_replaced() {
         .await
         .unwrap()
         .expect("no second batch");
+    (release, import, preview_id)
+}
+
+type HeldImport = (
+    std::sync::mpsc::Sender<()>,
+    tokio::task::JoinHandle<(StatusCode, Value)>,
+    String,
+);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_import_stops_when_its_app_is_replaced() {
+    let h = harness().await;
+    let (release, import, preview_id) = held_import(&h).await;
     replace_sales(&h.app, &[("script", "SALES_Rules")]).await;
     release.send(()).unwrap();
     let (status, body) = import.await.unwrap();
@@ -492,6 +504,271 @@ async fn a_running_import_stops_when_its_app_is_replaced() {
         .query_row("SELECT count(*) FROM SALES_Order", [], |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 20);
+}
+
+/// Applies one change set of these operations.
+async fn apply_operations(app: &axum::Router, operations: Value) {
+    let (_, snapshot) = send(
+        app,
+        "GET",
+        "/api/designer/snapshot",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    let (status, checked) = send(
+        app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(json!({"version": 1, "baseRevision": snapshot["revision"], "source": "designer", "operations": operations})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    let (status, applied) = send(
+        app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(owner()),
+        Some(json!({"previewId": checked["previewId"], "confirmation": true, "confirmHighRisk": true})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+}
+
+fn delete_entity() -> Value {
+    json!([{"op":"delete","kind":"dataEntity","name":"SALES_OrderEntity"}])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_import_stops_when_its_entity_is_deleted() {
+    let h = harness().await;
+    let (release, import, _) = held_import(&h).await;
+    apply_operations(&h.app, delete_entity()).await;
+    release.send(()).unwrap();
+    let (status, body) = import.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "stale_revision", "{body}");
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM SALES_Order", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 20);
+}
+
+#[tokio::test]
+async fn a_staged_import_ends_when_its_entity_is_deleted() {
+    let h = harness().await;
+    create_order(&h, "R-1", "pen").await;
+    let bytes = export_zip(&h).await;
+    let (status, body) = preview(&h, owner(), "orders.zip", &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    apply_operations(&h.app, delete_entity()).await;
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let job: String = db
+        .query_row("SELECT status FROM FW_DataJob", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(job, "expired");
+}
+
+#[tokio::test]
+async fn an_import_ended_after_its_last_batch_keeps_the_note() {
+    let h = harness().await;
+    create_order(&h, "R-1", "pen").await;
+    let bytes = export_zip(&h).await;
+    let (status, body) = preview(&h, owner(), "orders.zip", &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let preview_id = body["previewId"].as_str().unwrap().to_string();
+    formalys::auth::recheck::seam::set(&h.dir, |point, db| {
+        if point == "import_close" {
+            let job: String = db
+                .query_row("SELECT jobId FROM FW_DataJob", [], |row| row.get(0))
+                .unwrap();
+            formalys::data::exchange::interrupt_job(db, &job).unwrap();
+        }
+    });
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data-entities/SALES_OrderEntity/import/commit",
+        Some(owner()),
+        Some(json!({"previewId": preview_id})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "stale_revision", "{body}");
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let (status, error, input): (String, String, Option<String>) = db
+        .query_row(
+            "SELECT status, error, inputPath FROM FW_DataJob WHERE jobId=?1",
+            [&preview_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "failed");
+    assert!(error.contains("1 documents saved"), "{error}");
+    assert_eq!(input, None);
+    assert!(
+        !h.dir
+            .join("jobs")
+            .join(format!("{preview_id}.json"))
+            .exists()
+    );
+}
+
+fn upsert(artifact: Value) -> Value {
+    json!({"op":"upsert","kind":artifact["kind"],"name":artifact["name"],"artifact":artifact})
+}
+
+fn line_table() -> Value {
+    json!({"kind":"table","name":"SALES_OrderLine","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"order","type":"reference","reference":{"table":"SALES_Order","onDelete":"cascade"}},{"name":"item","type":"string"},{"name":"qty","type":"int"}]})
+}
+
+/// A workbook that holds only the header sheet.
+fn workbook_of(rows: &[&[&str]]) -> Vec<u8> {
+    let mut workbook = rust_xlsxwriter::Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet.set_name("Header").unwrap();
+    for (row, cells) in rows.iter().enumerate() {
+        for (column, cell) in cells.iter().enumerate() {
+            sheet
+                .write_string(row as u32, column as u16, *cell)
+                .unwrap();
+        }
+    }
+    workbook.save_to_buffer().unwrap()
+}
+
+fn job_statuses(h: &Harness) -> Vec<(String, String)> {
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let mut stmt = db
+        .prepare("SELECT entityName, status FROM FW_DataJob ORDER BY entityName")
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+async fn staged(h: &Harness) {
+    create_order(h, "R-1", "pen").await;
+    let bytes = export_zip(h).await;
+    let (status, body) = preview(h, owner(), "orders.zip", &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_import_stops_when_a_line_table_is_created_again() {
+    let h = harness().await;
+    let (release, import, _) = held_import(&h).await;
+    apply_operations(
+        &h.app,
+        json!([{"op":"delete","kind":"table","name":"SALES_OrderLine"}, upsert(line_table())]),
+    )
+    .await;
+    release.send(()).unwrap();
+    let (status, body) = import.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "stale_revision", "{body}");
+}
+
+#[tokio::test]
+async fn a_staged_import_stays_when_a_line_table_is_updated() {
+    let h = harness().await;
+    staged(&h).await;
+    let mut table = line_table();
+    table["label"] = json!("Lines");
+    apply_operations(&h.app, json!([upsert(table)])).await;
+    assert_eq!(job_statuses(&h)[0].1, "staged");
+}
+
+#[tokio::test]
+async fn a_staged_import_ends_when_the_app_of_its_root_table_is_replaced() {
+    let h = harness().await;
+    let base = json!({"kind":"app","name":"base","models":[{"name":"Custom","layer":"CUS"}]});
+    let item = json!({"kind":"table","name":"BASE_Item","app":"base","model":"Custom","layer":"CUS","fields":[{"name":"code","type":"string","mandatory":true}],"indexes":[{"name":"BASE_ItemCode","fields":["code"],"unique":true}]});
+    let sales = json!({"kind":"app","name":"sales","dependsOn":["base"],"models":[{"name":"Custom","layer":"CUS"}]});
+    let entity = json!({"kind":"dataEntity","name":"SALES_ItemEntity","app":"sales","model":"Custom","layer":"CUS","rootTable":"BASE_Item","businessKey":["code"],"fields":["code"]});
+    apply_operations(
+        &h.app,
+        json!([
+            upsert(base.clone()),
+            upsert(item.clone()),
+            upsert(sales),
+            upsert(entity)
+        ]),
+    )
+    .await;
+    let bytes = workbook_of(&[&["code"], &["A"]]);
+    let (content_type, body) = multipart(&[("file", Some("items.xlsx"), &bytes)]);
+    let (status, _, bytes) = raw(
+        &h.app,
+        "POST",
+        "/api/data-entities/SALES_ItemEntity/import/preview",
+        Some(owner()),
+        Some(content_type),
+        body,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    apply_operations(
+        &h.app,
+        json!([{"op":"delete","kind":"app","name":"base"}, upsert(base), upsert(item)]),
+    )
+    .await;
+    assert_eq!(job_statuses(&h)[0].1, "expired");
+}
+
+#[tokio::test]
+async fn a_staged_import_stays_when_an_unused_lower_layer_of_its_entity_is_removed() {
+    let h = harness().await;
+    let app = json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"SYS"},{"name":"Custom","layer":"CUS"}]});
+    let lower = json!({"kind":"dataEntity","name":"SALES_OrderEntity","app":"sales","model":"Base","layer":"SYS","rootTable":"SALES_Order","businessKey":["code"],"fields":["code"]});
+    apply_operations(&h.app, json!([upsert(app), upsert(lower)])).await;
+    staged(&h).await;
+    apply_operations(
+        &h.app,
+        json!([{"op":"delete","kind":"dataEntity","name":"SALES_OrderEntity","app":"sales","model":"Base"}]),
+    )
+    .await;
+    assert_eq!(job_statuses(&h)[0].1, "staged");
+}
+
+#[tokio::test]
+async fn an_import_that_cannot_write_its_error_file_does_not_stay_running() {
+    let h = harness().await;
+    let bytes = workbook_of(&[&["code", "qty"], &["A", "nope"]]);
+    let (status, preview) = preview(&h, owner(), "orders.xlsx", &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let id = preview["previewId"].as_str().unwrap();
+    // A directory in its place: the error file cannot be written.
+    std::fs::create_dir(h.dir.join("jobs").join(format!("{id}-errors.csv"))).unwrap();
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data-entities/SALES_OrderEntity/import/commit",
+        Some(owner()),
+        Some(json!({"previewId": id})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    for _ in 0..200 {
+        if job_statuses(&h)[0].1 == "failed" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the job stayed {:?}", job_statuses(&h));
 }
 
 #[tokio::test]

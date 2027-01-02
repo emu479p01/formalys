@@ -48,6 +48,7 @@ enum Operation {
     Apply,
     Rollback,
     Restore,
+    Delete,
 }
 
 pub fn router() -> Router<AppState> {
@@ -74,6 +75,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/updates/rollback",
             post(rollback).fallback(method_not_allowed_post),
+        )
+        .route(
+            "/api/updates/delete",
+            post(delete).fallback(method_not_allowed_post),
         )
         .route(
             "/api/system/backups/{name}/restore",
@@ -194,6 +199,15 @@ async fn rollback(
     mutate(state, caller, Operation::Rollback, req).await
 }
 
+/// Asks the runner to delete a staged release. It refuses the ones still needed.
+async fn delete(
+    State(state): State<AppState>,
+    caller: Caller,
+    req: Request,
+) -> ApiResult<Response> {
+    mutate(state, caller, Operation::Delete, req).await
+}
+
 /// Asks the runner to restore a backup set of this instance. It stops the server,
 /// so it needs a fresh password sign-in and the instance name typed by the owner.
 async fn restore(
@@ -281,10 +295,7 @@ async fn start_restore(
                 "This server cannot restore from the browser",
             ),
         })?;
-    let restores = status["features"]
-        .as_array()
-        .is_some_and(|features| features.iter().any(|feature| feature == "restore"));
-    if !restores {
+    if !has_feature(&status, "restore") {
         return Err(ApiError::conflict(
             "runner_old",
             "Restoring from the browser needs a newer server image or kit",
@@ -297,6 +308,13 @@ async fn start_restore(
         json!({"name": name, "confirm": true}),
     );
     client()?.control(&call).await
+}
+
+/// The runner belongs to the image or kit, so it can be older than this server.
+fn has_feature(status: &Value, name: &str) -> bool {
+    status["features"]
+        .as_array()
+        .is_some_and(|features| features.iter().any(|feature| feature == name))
 }
 
 async fn mutate(
@@ -314,6 +332,15 @@ async fn mutate(
         .ok_or_else(|| ApiError::invalid("bad_request", "The request id is missing"))?
         .to_owned();
     let args = json_args(op, req).await?;
+    // An older runner would only answer that the request is bad.
+    if op == Operation::Delete
+        && !has_feature(&runner_status(caller.account_id).await?, "delete_staged")
+    {
+        return Err(ApiError::conflict(
+            "runner_old",
+            "Deleting a release needs a newer server image or kit",
+        ));
+    }
     let call = Call::new(op, id, caller.account_id, args);
     let receipt: Value = client()?.control(&call).await?;
     Ok((StatusCode::ACCEPTED, Json(receipt)).into_response())
@@ -476,7 +503,7 @@ async fn json_args(op: Operation, req: Request) -> ApiResult<Value> {
             }
             Ok(json!(args))
         }
-        Operation::Apply | Operation::Rollback => {
+        Operation::Apply | Operation::Rollback | Operation::Delete => {
             let args = parse::<Switch>(&bytes)?;
             if !args.confirm || !valid_version(&args.version) || !valid_version(&args.if_current) {
                 return Err(ApiError::invalid("bad_request", "Invalid switch"));

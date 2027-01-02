@@ -8,7 +8,150 @@ use super::schema::validate_artifact;
 use super::types::*;
 use crate::js::params;
 use serde_json::Value;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+
+/// The longest version a model may carry.
+const VERSION_CHARS: usize = 64;
+
+/// What the order of two versions depends on.
+struct Version<'a> {
+    core: [&'a str; 3],
+    pre: Option<&'a str>,
+}
+
+/// MAJOR.MINOR.PATCH with an optional `-prerelease`, as SemVer writes them:
+/// no leading `v` or zeros, and no build metadata.
+fn parse_version(text: &str) -> Option<Version<'_>> {
+    if text.len() > VERSION_CHARS {
+        return None;
+    }
+    let (core, pre) = match text.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (text, None),
+    };
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let number = |part: &str| digits(part) && (part == "0" || !part.starts_with('0'));
+    let word = |part: &str| {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if let Some(pre) = pre
+        && !pre
+            .split('.')
+            .all(|part| word(part) && (!digits(part) || number(part)))
+    {
+        return None;
+    }
+    let mut parts = core.split('.');
+    let core = [parts.next()?, parts.next()?, parts.next()?];
+    (parts.next().is_none() && core.iter().all(|part| number(part)))
+        .then_some(Version { core, pre })
+}
+
+pub(crate) fn is_version(text: &str) -> bool {
+    parse_version(text).is_some()
+}
+
+/// Numbers without leading zeros, of any length.
+fn number_order(a: &str, b: &str) -> Ordering {
+    (a.len(), a).cmp(&(b.len(), b))
+}
+
+fn prerelease_order(a: &str, b: &str) -> Ordering {
+    let numeric = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let (mut a, mut b) = (a.split('.'), b.split('.'));
+    loop {
+        let order = match (a.next(), b.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => Ordering::Less,
+            (_, None) => Ordering::Greater,
+            (Some(a), Some(b)) => match (numeric(a), numeric(b)) {
+                (true, true) => number_order(a, b),
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                (false, false) => a.cmp(b),
+            },
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+}
+
+/// SemVer order. `None` unless both are versions.
+pub(crate) fn version_order(a: &str, b: &str) -> Option<Ordering> {
+    let (a, b) = (parse_version(a)?, parse_version(b)?);
+    let core = a
+        .core
+        .iter()
+        .zip(b.core)
+        .map(|(a, b)| number_order(a, b))
+        .find(|order| *order != Ordering::Equal);
+    Some(core.unwrap_or_else(|| match (a.pre, b.pre) {
+        (None, None) => Ordering::Equal,
+        // A release follows its prereleases.
+        (None, _) => Ordering::Greater,
+        (_, None) => Ordering::Less,
+        (Some(a), Some(b)) => prerelease_order(a, b),
+    }))
+}
+
+/// The model versions of an app manifest that are not written as versions.
+pub(crate) fn version_diagnostics(manifest: &Value) -> Vec<SchemaDiagnostic> {
+    manifest["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, model)| {
+            model
+                .get("version")
+                .is_some_and(|version| !version.as_str().is_some_and(is_version))
+        })
+        .map(|(index, model)| SchemaDiagnostic {
+            path: format!("/models/{index}/version"),
+            code: INVALID_VERSION.into(),
+            message: format!(
+                "Version of model '{}' must be MAJOR.MINOR.PATCH, optionally with -prerelease, \
+                 such as 1.4.0 or 2.0.0-rc.1 (at most {VERSION_CHARS} characters)",
+                model["name"].as_str().unwrap_or_default()
+            ),
+        })
+        .collect()
+}
+
+/// Drops what `diagnostics` says of a version that is as it was stored: it was
+/// accepted before versions were checked, and counts as none.
+pub fn forgive_stored_versions(
+    diagnostics: &mut Vec<SchemaDiagnostic>,
+    manifest: &Value,
+    stored: &[Value],
+) {
+    let Some(before) = stored
+        .iter()
+        .find(|item| kind_of(item) == "app" && name_of(item) == name_of(manifest))
+        .and_then(|item| item["models"].as_array())
+    else {
+        return;
+    };
+    diagnostics.retain(|item| {
+        item.code != INVALID_VERSION
+            || !manifest["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .any(|(index, model)| {
+                    item.path == format!("/models/{index}/version")
+                        && before.iter().any(|old| {
+                            old["name"] == model["name"]
+                                && old.get("version") == model.get("version")
+                        })
+                })
+    });
+}
+
+pub(crate) const INVALID_VERSION: &str = "invalid_version";
 
 fn kind_of(artifact: &Value) -> &str {
     artifact.get("kind").and_then(Value::as_str).unwrap_or("")
@@ -80,7 +223,9 @@ fn build_registry_inner(artifacts: &[Value]) -> (Registry, Vec<RegistryError>) {
     let mut normalized = Vec::new();
     for artifact in artifacts {
         let item = normalize_legacy(artifact);
-        let diagnostics = validate_artifact(&item);
+        let mut diagnostics = validate_artifact(&item);
+        // Stored before versions were checked: it loads, and reads as none.
+        diagnostics.retain(|item| item.code != INVALID_VERSION);
         if !diagnostics.is_empty() {
             errors.push(err(
                 kind_of(&item),
@@ -2802,5 +2947,74 @@ fn view_field(
             ));
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_major_minor_patch_with_an_optional_prerelease() {
+        let long = format!("1.0.0-{}", "a".repeat(58));
+        for text in [
+            "0.0.0",
+            "1.4.0",
+            "10.20.30",
+            "2.0.0-rc.1",
+            "1.0.0-alpha",
+            "1.0.0-0.3.x-y",
+            "1.0.0-01a",
+            "99999999999999999999.0.0",
+            long.as_str(),
+        ] {
+            assert!(is_version(text), "{text}");
+        }
+        let too_long = format!("{long}a");
+        for text in [
+            "",
+            "1",
+            "1.0",
+            "1.0.0.0",
+            "v1.0.0",
+            "01.0.0",
+            "1.0.00",
+            "1.0.0-",
+            "1.0.0-rc..1",
+            "1.0.0-01",
+            "1.0.0+build",
+            "1.0.0 ",
+            "1.a.0",
+            "-1.0.0",
+            "\u{e51}.0.0",
+            too_long.as_str(),
+        ] {
+            assert!(!is_version(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn versions_follow_semver_order() {
+        let ordered = [
+            "0.9.0",
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.2.0",
+            "1.10.0",
+            "2.0.0",
+            "99999999999999999999.0.0",
+        ];
+        for (i, a) in ordered.iter().enumerate() {
+            for (j, b) in ordered.iter().enumerate() {
+                assert_eq!(version_order(a, b), Some(i.cmp(&j)), "{a} {b}");
+            }
+        }
+        assert_eq!(version_order("1.0", "1.0.0"), None);
     }
 }
