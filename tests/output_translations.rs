@@ -359,6 +359,33 @@ async fn translation_adds_nothing_the_account_cannot_see() {
 }
 
 #[tokio::test]
+async fn a_report_is_listed_only_when_every_line_table_may_be_read() {
+    let h = translated().await;
+    h.artifact(base(
+        "privilege",
+        "ERP_HeadOnly",
+        json!({"tablePermissions":[{"table":"ERP_CustTable","read":true}],"reports":["ERP_OrderReport"]}),
+    ))
+    .await;
+    h.artifact(base(
+        "role",
+        "ERP_HeadPrinter",
+        json!({"privileges":["ERP_HeadOnly"]}),
+    ))
+    .await;
+    h.grant(Some("ERP_HeadPrinter"), true);
+    assert_eq!(h.get(REPORT, member()).await.status, StatusCode::NOT_FOUND);
+    let body = metadata(&h, member()).await;
+    assert_eq!(body["reports"], json!([]), "{body}");
+    let line_key = "report.ERP_OrderReport.line.ERP_SalesTable.column.totalAmount.label";
+    assert!(!body.to_string().contains(line_key), "{body}");
+
+    h.grant(Some("ERP_Printer"), true);
+    let body = metadata(&h, member()).await;
+    artifact(&body, "reports", "ERP_OrderReport");
+}
+
+#[tokio::test]
 async fn designer_reads_keep_the_stored_labels() {
     let h = translated().await;
     for path in [
