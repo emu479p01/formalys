@@ -226,3 +226,84 @@ test('a stale answer that cannot be compared again keeps the earlier comparison 
   assert.doesNotMatch(card.textContent, /server broke/);
   modalRoot.replaceChildren();
 });
+
+test('the comparison matches an artifact by application and model, too', async () => {
+  const { ApiError } = await import('../../web/core/api.js');
+  const stored = [
+    { name: 'T', kind: 'table', app: 'sales', model: 'core', label: 'base' },
+    { name: 'T', kind: 'table', app: 'sales', model: 'custom', label: 'layer' },
+  ];
+  for (const [placement, expected] of [
+    [{ app: 'sales', model: 'custom' }, 'layer'],
+    [{ app: 'sales' }, null],
+    [{ app: 'other', model: 'custom' }, null],
+  ]) {
+    const sent = [];
+    void openChangeReviewModal({
+      store: {
+        revision: 'r1',
+        validateChangeSet: async (set) => {
+          sent.push(set);
+          if (set.baseRevision === 'r1') throw new ApiError(409, 'stale_revision', 'Workspace changed');
+          return { valid: true, previewId: 'p1', diff: [] };
+        },
+        snapshot: async () => ({ revision: 'r2', artifacts: stored }),
+      },
+      operations: [{ op: 'upsert', kind: 'table', name: 'T', artifact: { name: 'T', kind: 'table', ...placement, label: 'mine' } }],
+    });
+    await flush();
+    const card = modalRoot.children.at(-1);
+    const find = (id) => card.findAll((n) => n.getAttribute?.('data-testid') === id)[0];
+    if (expected) {
+      assert.match(find('stale-diff-row-label').textContent, /minelayer/);
+      find('btn-stale-merge').click();
+      await flush();
+      assert.equal(sent.at(-1).operations[0].artifact.label, 'layer');
+    } else {
+      assert.equal(find('stale-diff-row-label'), undefined, JSON.stringify(placement));
+      assert.equal(find('btn-stale-merge'), undefined);
+    }
+    modalRoot.replaceChildren();
+  }
+});
+
+test('a second stale answer keeps the choices whose values did not change', async () => {
+  const { ApiError } = await import('../../web/core/api.js');
+  let server = { label: 'theirs', icon: 'theirs', note: 'theirs' };
+  let revision = 'r2';
+  const sent = [];
+  void openChangeReviewModal({
+    store: {
+      revision: 'r1',
+      validateChangeSet: async (set) => {
+        sent.push(set);
+        if (set.baseRevision !== revision) throw new ApiError(409, 'stale_revision', 'Workspace changed');
+        return { valid: true, previewId: 'p1', diff: [] };
+      },
+      snapshot: async () => ({ revision, artifacts: [{ name: 'T', kind: 'table', ...server }] }),
+    },
+    operations: [{ op: 'upsert', kind: 'table', name: 'T', artifact: { name: 'T', kind: 'table', label: 'mine', icon: 'mine', note: 'mine' } }],
+  });
+  await flush();
+  const card = modalRoot.children.at(-1);
+  const find = (id) => card.findAll((n) => n.getAttribute?.('data-testid') === id)[0];
+  const pressed = (key) => find(`stale-choice-mine-${key}`).getAttribute('aria-pressed');
+  find('stale-choice-mine-label').click();
+  find('stale-choice-mine-icon').click();
+  // Published again before the merge: one chosen field changed once more.
+  revision = 'r3';
+  server = { label: 'theirs', icon: 'newer', note: 'theirs' };
+  find('btn-stale-merge').click();
+  await flush();
+  assert.equal(pressed('label'), 'true');
+  assert.equal(pressed('icon'), 'false');
+  assert.ok(find('stale-choose-again-icon'));
+  assert.equal(find('stale-choose-again-label'), undefined);
+  assert.equal(find('stale-choose-again-note'), undefined);
+  find('stale-choice-server-icon').click();
+  assert.equal(find('stale-choose-again-icon'), undefined);
+  find('btn-stale-merge').click();
+  await flush();
+  assert.deepEqual(sent.at(-1).operations[0].artifact, { name: 'T', kind: 'table', label: 'mine', icon: 'newer', note: 'theirs' });
+  modalRoot.replaceChildren();
+});

@@ -539,7 +539,7 @@ fn stage(
         signed_in_at: 0,
     };
     let stored = designer::store(state).load(db)?;
-    let diagnostics = meta::validate_change_set_operations(&change_set);
+    let diagnostics = meta::validate_change_set_operations(&change_set, &stored);
     if !diagnostics.is_empty() {
         let revision = proposal_revision(&stored, &token.apps);
         return Ok((

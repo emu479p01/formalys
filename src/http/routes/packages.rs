@@ -490,6 +490,15 @@ async fn import_preview(
                 ));
             }
             require_package(&db_state, db, &caller, &app)?;
+            // A version that a package brings is checked, whatever is stored.
+            for artifact in pkg["artifacts"].as_array().into_iter().flatten() {
+                if artifact["kind"] == "app" && artifact["name"] == app.as_str() {
+                    let diagnostics = meta::version_diagnostics(artifact);
+                    if !diagnostics.is_empty() {
+                        return Err(invalid_artifact(&app, &diagnostics));
+                    }
+                }
+            }
             if pkg.get("license").is_some()
                 || pkg.get("licenses").is_some()
                 || pkg.get("installationId").is_some()
@@ -518,7 +527,8 @@ async fn import_preview(
                         && let Some(artifact) = operation.get("artifact")
                     {
                         assert_placement(artifact)?;
-                        let diagnostics = meta::validate_artifact(artifact);
+                        let mut diagnostics = meta::validate_artifact(artifact);
+                        meta::forgive_stored_versions(&mut diagnostics, artifact, stored);
                         if !diagnostics.is_empty() {
                             let name = artifact.get("name").and_then(Value::as_str);
                             return Err(invalid_artifact(name.unwrap_or(""), &diagnostics));
@@ -563,7 +573,8 @@ async fn import_preview(
                             format!("Duplicate artifact '{}' in package", id.name),
                         ));
                     }
-                    let diagnostics = meta::validate_artifact(&artifact);
+                    let mut diagnostics = meta::validate_artifact(&artifact);
+                    meta::forgive_stored_versions(&mut diagnostics, &artifact, stored);
                     if !diagnostics.is_empty() {
                         return Err(invalid_artifact(&id.name, &diagnostics));
                     }

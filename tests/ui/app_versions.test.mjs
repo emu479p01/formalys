@@ -122,6 +122,8 @@ test('a model change keeps the version unless it gives another', () => {
   assert.equal('version' in update({ version: '' }), false);
   const added = buildModelManifestUpdate(manifest, 'custom', { label: 'C', layer: 'CUS', version: '0.1.0' });
   assert.deepEqual(added.models.map((m) => m.version), ['1.0.0', '0.1.0']);
+  const odd = { kind: 'app', name: 'sales', models: [{ name: 'core', layer: 'DEV', version: 7 }] };
+  assert.equal(buildModelManifestUpdate(odd, 'core', { label: 'Core', layer: 'DEV', version: '7' }).models[0].version, 7);
   const wizard = { appName: 'shop', emptyApp: true, modelVersion: ' 1.0.0 ' };
   assert.equal(buildWizardArtifacts(wizard)[0].models[0].version, '1.0.0');
   assert.equal('version' in buildWizardArtifacts({ ...wizard, modelVersion: '' })[0].models[0], false);
