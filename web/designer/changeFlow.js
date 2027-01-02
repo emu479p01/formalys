@@ -249,6 +249,53 @@ function renderWarningsList(warnings = []) {
   ]);
 }
 
+/** Installed and incoming version of each model in a package; null without any. */
+export function renderPackageVersions(preview) {
+  const versions = Array.isArray(preview?.package?.versions) ? preview.package.versions : [];
+  if (!versions.length) return null;
+  const heads = [
+    t('ui.designer.modelPlacement'),
+    t('ui.designer.layer'),
+    t('ui.designer.packages.versionInstalled'),
+    t('ui.designer.packages.versionIncoming'),
+  ];
+  const notSet = t('ui.designer.versionNotSet');
+  return el('div', { className: 'review-section' }, [
+    el('h3', { className: 'review-subheading', text: t('ui.designer.packages.versionsHeading') }),
+    goesBackToOlderVersion(preview)
+      ? el('div', { 'data-testid': 'pkg-older-warning' }, [
+          renderBanner({ type: 'warning', text: t('ui.designer.packages.olderWarning') }),
+        ])
+      : null,
+    el('div', { className: 'table-scroll' }, [
+      el('table', { className: 'data-table responsive-table', 'data-testid': 'pkg-versions' }, [
+        el('thead', null, el('tr', null, heads.map((text) => el('th', { text })))),
+        el('tbody', null, versions.map((v) => el('tr', null, [
+          v.model, v.layer, v.installed || notSet, v.incoming || notSet,
+        ].map((text, i) => el('td', { 'data-label': heads[i], className: 'mono', text }))))),
+      ]),
+    ]),
+  ]);
+}
+
+export function goesBackToOlderVersion(preview) {
+  return Boolean(preview?.package?.versions?.some((v) => v.older));
+}
+
+/** The confirmation of its own that going back to an older version needs. */
+export function renderOlderVersionCheck(checked, onChange) {
+  const cb = el('input', {
+    type: 'checkbox',
+    checked,
+    'data-testid': 'pkg-confirm-older',
+    onChange: () => onChange(cb.checked),
+  });
+  return el('label', { className: 'checkbox-row high-risk-confirm-box' }, [
+    cb,
+    t('ui.designer.packages.olderCheck'),
+  ]);
+}
+
 /**
  * Normalizes a server response from /api/designer/change-sets/validate (or package import preview).
  * Guarantees that every screen either renders a real diff, a real error list, or an explicit
@@ -866,6 +913,7 @@ export async function openChangeReviewModal({
 export function openPackagePreviewModal({ store, preview, onApplied, onRevalidate = null }) {
   let currentPreview = preview;
   let highRiskConfirmed = false;
+  let olderConfirmed = false;
   let busy = false;
   let expiredOrStale = null; // 'expired' | 'stale' | null
   let errorText = '';
@@ -884,6 +932,8 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
     const hasExec = diff.some((d) => isExecutableKind(d.kind));
     const hasDestructive = Boolean(currentPreview?.destructive || diff.some((d) => d.op === 'delete' && d.highRisk));
     const needsHighRisk = Boolean(hasDestructive || hasExec || diff.some((d) => d.highRisk === true));
+    const older = goesBackToOlderVersion(currentPreview);
+    const unconfirmed = () => (needsHighRisk && !highRiskConfirmed) || (older && !olderConfirmed);
 
     if (expiredOrStale) {
       bodyHost.appendChild(
@@ -917,6 +967,7 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
                 expiredOrStale = null;
                 errorText = '';
                 highRiskConfirmed = false;
+                olderConfirmed = false;
               } catch (err) {
                 errorText = err instanceof ApiError ? err.message : String(err);
               } finally {
@@ -944,6 +995,8 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
     if (errs) bodyHost.appendChild(errs);
     if (hasDestructive) bodyHost.appendChild(renderBanner({ type: 'warning', text: t('ui.designer.review.destructiveBanner') }));
     if (hasExec) bodyHost.appendChild(renderBanner({ type: 'warning', text: t('ui.designer.review.execBanner') }));
+    const versions = renderPackageVersions(currentPreview);
+    if (versions) bodyHost.appendChild(versions);
     bodyHost.appendChild(renderDiffTable(diff));
     const eff = renderEffects(effects);
     if (eff) bodyHost.appendChild(eff);
@@ -961,7 +1014,7 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
       type: 'button',
       className: hasDestructive ? 'btn btn-danger' : 'btn btn-primary',
       'data-testid': 'pkg-confirm-apply',
-      disabled: busy || !valid || !currentPreview?.previewId || (needsHighRisk && !highRiskConfirmed),
+      disabled: busy || !valid || !currentPreview?.previewId || unconfirmed(),
       text: t('ui.designer.review.applyBtn'),
       onClick: async () => {
         if (busy) return;
@@ -971,6 +1024,7 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
         try {
           const res = await store.applyChangeSet(currentPreview.previewId, {
             confirmHighRisk: needsHighRisk && highRiskConfirmed,
+            ...(older ? { confirmOlderVersion: olderConfirmed } : {}),
           });
           store.rememberOrphansFromEffects(effects);
           closeModal('applied');
@@ -996,7 +1050,7 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
         'data-testid': 'pkg-confirm-high-risk',
         onChange: () => {
           highRiskConfirmed = cb.checked;
-          applyBtn.disabled = busy || !valid || !currentPreview?.previewId || !highRiskConfirmed;
+          applyBtn.disabled = busy || !valid || !currentPreview?.previewId || unconfirmed();
         },
       });
       bodyHost.appendChild(
@@ -1005,6 +1059,13 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
           t('ui.designer.review.highRiskCheck'),
         ]),
       );
+    }
+
+    if (valid && older) {
+      bodyHost.appendChild(renderOlderVersionCheck(olderConfirmed, (checked) => {
+        olderConfirmed = checked;
+        applyBtn.disabled = busy || !valid || !currentPreview?.previewId || unconfirmed();
+      }));
     }
 
     footerHost.appendChild(

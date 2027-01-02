@@ -305,6 +305,16 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
     'data-testid': 'model-modal-vendor',
   });
 
+  const versionInput = el('input', {
+    id: 'model-modal-version',
+    type: 'text',
+    className: 'input mono',
+    maxlength: 64,
+    placeholder: '1.0.0',
+    value: existing?.version || '',
+    'data-testid': 'model-modal-version',
+  });
+
   let close = () => {};
   const saveBtn = el('button', {
     type: 'button',
@@ -333,6 +343,7 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
       const body = {
         label: labelInput.value.trim() || modelName,
         layer: layerSel.value,
+        version: versionInput.value.trim(),
       };
       if (body.layer === 'ISV' && vendorInput.value.trim()) {
         body.license = { vendor: vendorInput.value.trim() };
@@ -373,6 +384,11 @@ function openModelModal({ store, appName, existing = null, state, notify, reload
       el('div', { className: 'field' }, [el('label', { for: 'model-modal-name', text: t('ui.designer.modelName') }), nameInput]),
       el('div', { className: 'field' }, [el('label', { for: 'model-modal-layer', text: t('ui.designer.layer') }), layerSel]),
       el('div', { className: 'field' }, [el('label', { for: 'model-modal-vendor', text: t('ui.designer.vendor') }), vendorInput]),
+      el('div', { className: 'field' }, [
+        el('label', { for: 'model-modal-version', text: t('ui.designer.version') }),
+        versionInput,
+        el('p', { className: 'field-hint', text: t('ui.designer.versionHelp') }),
+      ]),
     ]),
     footer: [
       el('button', { type: 'button', className: 'btn', text: t('ui.common.cancel'), onClick: () => close('cancel') }),

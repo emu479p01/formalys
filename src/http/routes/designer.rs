@@ -1696,6 +1696,8 @@ struct ApplyBody {
     confirmation: Option<bool>,
     #[serde(rename = "confirmHighRisk")]
     confirm_high_risk: Option<bool>,
+    #[serde(rename = "confirmOlderVersion")]
+    confirm_older_version: Option<bool>,
 }
 
 /// A confirmation that is ready to be written.
@@ -1827,6 +1829,16 @@ fn confirm_beside(
     if !still_allowed(db_state, db, caller, stored, after, change) {
         return Err(refusal(db, caller, None));
     }
+    // Compared with the workspace as installed now.
+    if let Some(package) = &package
+        && body.confirm_older_version != Some(true)
+        && goes_back(stored, after, &package.app)
+    {
+        return Err(ApiError::conflict(
+            "older_version_unconfirmed",
+            "The package is older than the installed version; confirm this separately",
+        ));
+    }
     // The audit says "package" only for a preview the server built from one.
     let source = match change_set.get("source").and_then(Value::as_str) {
         _ if package.is_some() => "package",
@@ -1850,6 +1862,16 @@ fn confirm_beside(
         source,
         prepared,
         body: shared,
+    })
+}
+
+/// Whether a model of the app would get a lower version.
+fn goes_back(stored: &[Value], after: &[Value], app: &str) -> bool {
+    let is_app = |item: &&Value| item["kind"] == "app" && item["name"] == app;
+    after.iter().find(is_app).is_some_and(|next| {
+        meta::package::model_versions(stored.iter().find(is_app), next)
+            .iter()
+            .any(|model| model["older"] == true)
     })
 }
 

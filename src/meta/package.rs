@@ -3,6 +3,7 @@
 use indexmap::IndexMap;
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 
 const FORMAT: &str = "emuframework-metadata";
 
@@ -380,6 +381,42 @@ fn layer_rank(manifest: &Value, artifact: &Value) -> Option<usize> {
     ["SYS", "ISV", "LOC", "DEV", "CUS"]
         .iter()
         .position(|layer| model.get("layer").and_then(Value::as_str) == Some(layer))
+}
+
+/// The version of each model of `next`, beside the installed one. `older` only
+/// when both are set and the next one is lower.
+pub(crate) fn model_versions(installed: Option<&Value>, next: &Value) -> Vec<Value> {
+    let version = |model: &Value| {
+        model["version"]
+            .as_str()
+            .filter(|text| super::validate::is_version(text))
+            .map(str::to_string)
+    };
+    next["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|model| {
+            let here = installed
+                .and_then(|manifest| manifest["models"].as_array())
+                .and_then(|models| models.iter().find(|item| item["name"] == model["name"]))
+                .and_then(version);
+            let there = version(model);
+            let older = here
+                .as_deref()
+                .zip(there.as_deref())
+                .is_some_and(|(here, there)| {
+                    super::validate::version_order(there, here) == Some(Ordering::Less)
+                });
+            serde_json::json!({
+                "model": model["name"],
+                "layer": model["layer"],
+                "installed": here,
+                "incoming": there,
+                "older": older,
+            })
+        })
+        .collect()
 }
 
 /// Complete snapshots replace only selected model metadata.

@@ -575,6 +575,11 @@ export function mountApplicationsSection(container, {
               el('h3', { className: 'card-title', text: `${app.label || app.name} (${app.name})` }),
               el('p', {
                 className: 'muted-text',
+                'data-testid': `app-version-${app.name}`,
+                text: `${t('ui.designer.version')}: ${app.version || t('ui.designer.versionNotSet')}`,
+              }),
+              el('p', {
+                className: 'muted-text',
                 text: `${t('ui.settings.apps.dependencies')}: ${(app.dependsOn || []).join(', ') || t('ui.common.none')}`,
               }),
             ]),
@@ -589,12 +594,14 @@ export function mountApplicationsSection(container, {
                   el('thead', null, el('tr', null, [
                     el('th', { text: t('ui.settings.apps.colModel') }),
                     el('th', { text: t('ui.settings.apps.colLayer') }),
+                    el('th', { text: t('ui.designer.version') }),
                     el('th', { text: t('ui.settings.apps.colRevision') }),
                     el('th', { text: t('ui.settings.apps.colLicense') }),
                   ])),
                   el('tbody', null, models.map((m) => el('tr', null, [
                     el('td', { 'data-label': t('ui.settings.apps.colModel'), text: m.name }),
                     el('td', { 'data-label': t('ui.settings.apps.colLayer'), text: `${m.layer || '—'} / ${m.source || '—'}` }),
+                    el('td', { 'data-label': t('ui.designer.version'), className: 'mono', text: m.version || t('ui.designer.versionNotSet') }),
                     el('td', { 'data-label': t('ui.settings.apps.colRevision'), className: 'mono', text: m.revision ? String(m.revision).slice(0, 12) : '—' }),
                     el('td', { 'data-label': t('ui.settings.apps.colLicense'), text: m.licenseStatus?.status || '—' }),
                   ]))),

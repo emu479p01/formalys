@@ -1,6 +1,7 @@
 //! JSON Schema validation for the 27 artifact kinds and the change-set wire shape.
 use super::locale::normalize_locale;
 use super::types::SchemaDiagnostic;
+use super::validate::version_diagnostics;
 use jsonschema::{ValidationError, error::ValidationErrorKind};
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -154,6 +155,7 @@ pub fn validate_artifact(value: &Value) -> Vec<SchemaDiagnostic> {
     }
     let kind = value.get("kind").and_then(Value::as_str).unwrap_or("");
     if kind == "app" {
+        issues.extend(version_diagnostics(value));
         if let Some(models) = value.get("models").and_then(Value::as_array) {
             for model in models {
                 if model.get("license").is_some()
