@@ -1233,10 +1233,12 @@ def delete_refusal(st, current, version, bundled):
         return "in_use", "version %s is the highest version that has run here" % version
     if version == bundled:
         return "in_use", "version %s comes with the image or kit and would be staged again" % version
-    if not os.path.lexists(path):
-        return "not_found", "version %s is not staged" % version
     for directory in (st.releases, path):
-        info = os.lstat(directory)
+        try:
+            info = os.lstat(directory)
+        except FileNotFoundError:
+            # Also when a deletion finishes while the status is being read.
+            return "not_found", "version %s is not staged" % version
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
             return "storage", "the release directory of %s is not a plain directory of this user" % version
     return None
