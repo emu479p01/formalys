@@ -85,7 +85,7 @@ An error response has a stable code and a user-safe error string.
 | GET /api/me | id, email, displayName, locale, roles, isMasterAdmin, isPrimaryOwner and capabilities. `capabilities.changePassword` is true because password sign-in stays available |
 | POST /api/account/change-password | signed-in person. Verify `currentPassword`, store `newPassword`, end every session for that account, issue a new password session, audit the change |
 | POST /api/logout | revoke the server session and expire its cookie |
-| GET /api/metadata | app list and runtime metadata filtered by Open and effective object privileges |
+| GET /api/metadata | app list and runtime metadata filtered by Open and effective object privileges, with labels in the language of the account |
 | GET /api/system/sign-in-policy | Master Admin. Current Access and OIDC settings. Secrets are never returned |
 | PUT /api/system/sign-in-policy | Master Admin, fresh password sign-in. Save provider settings. Enabling requires a successful test. Switching off ends SSO sessions |
 | POST /api/system/sign-in-policy/test | Master Admin, fresh password sign-in. `{provider:"access"\|"oidc"}` |
@@ -96,6 +96,9 @@ An error response has a stable code and a user-safe error string.
 | DELETE /api/invites/:id | Master Admin. Cancels an invite. 409 `invite_accepted` after it was accepted |
 | GET /api/system/apps/:app/removal | Master Admin. What removing the application deletes, what blocks it, and the `revision` it was read at |
 | DELETE /api/system/apps/:app | Master Admin, fresh password sign-in. `{confirmation:"<app>", backup:"<set>", revision}`. `revision` is optional. 409 `stale_revision` when the workspace changed since that revision, `backup_required` unless the set is verified and at most 15 minutes old, `blocked` with the reasons, or `busy` |
+| GET /api/system/apps-models | Master Admin. Each application and its models with `version`, or null. The version of an application is that of its lowest layer |
+| POST /api/designer/packages/import/preview | Also returns `package.versions`: `{model, layer, installed, incoming, older}` for each model in the package |
+| POST /api/designer/change-sets/apply | `confirmOlderVersion:true` is needed for a package that is older than the installed version, otherwise 409 `older_version_unconfirmed` |
 | DELETE /api/account/identities/:id | unlink own identity |
 | POST /api/system/security/users/:id/allow-sso-link | Master Admin. One-time permission with expected SSO email, 7 days |
 | DELETE /api/system/security/users/:id/identities/:identityId | Master Admin unlinks one identity |
@@ -114,6 +117,7 @@ An error response has a stable code and a user-safe error string.
 | POST /api/system/backups/{name}/download-ticket | Master Admin, fresh password sign-in, `{}`. Returns `{url, expiresAt}`, single use, 60 s, bound to account and session |
 | GET /api/system/backups/{name}/download?ticket= | Master Admin. Streams `NAME.tar` with permissions kept (`Content-Disposition: attachment`). 403 `ticket_invalid` on bad or expired ticket |
 | POST /api/system/backups/{name}/restore | Primary owner, fresh password sign-in, `x-formalys-update-id`, `{confirm:"<instance>"}`. 202 with the runner restore job (followed via `GET /api/updates?id=ID`); 409 `owner_setup_pending` for a set taken before the owner setup was finished |
+| POST /api/updates/delete | Primary owner, `x-formalys-update-id`, `{version, if_current, confirm:true}`. 202 with the job (followed via `GET /api/updates?id=ID`). 409 `runner_old` when the image or kit is older than 1.13.0. The job fails with `in_use` for a version that is still needed. `GET /api/updates` marks each staged version with `removable` |
 
 Password sessions do not depend on the Cloudflare assertion. An Access session
 needs a valid assertion for the same issuer and subject on every request; a

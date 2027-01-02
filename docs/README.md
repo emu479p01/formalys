@@ -32,6 +32,7 @@ Find a page by what you want to do. [Project overview](../README.md) · [Changel
 | Change an app by describing it in a chat | [AI chat](ai-chat.md) |
 | Ask questions about records or propose record edits in a chat | [AI assistant](ai-assistant.md) |
 | Know what scripts and functions can use, or move older code | [Scripts and functions](scripts.md) |
+| Show an app in several languages | [Translate an app](translations.md) |
 | Let a program read views, also behind Cloudflare Access | [API access](api-access.md) |
 | Connect Claude Code, Codex or another AI tool | [AI tools](ai-tools.md) |
 | Let a function use an encrypted field | [Secret fields](secret-fields.md) |
