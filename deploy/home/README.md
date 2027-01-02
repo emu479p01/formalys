@@ -183,6 +183,9 @@ Stop the service before applying a staged update or rolling back.
 ./formalys-home status
 ```
 
+`./formalys-home update-delete VERSION` deletes a staged version that is no
+longer needed. The service can keep running.
+
 An operator with shell access can also install a trusted local kit without a
 signature, run `versions` from that kit to stage it, then select it with
 `update-apply`. Browser updates and rollbacks require a signed release.

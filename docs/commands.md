@@ -71,6 +71,7 @@ The primary owner can also update and roll back in **Settings → Updates**, aft
 | Check for a newer release | `update-check` | Any |
 | Download a release | `update-fetch VERSION` | Any |
 | Use a downloaded update file | `update-fetch --file PATH` | Any |
+| Delete a downloaded version that is not in use | `update-delete VERSION` | Any |
 | Switch to a downloaded version | `update-apply VERSION` | Stopped |
 | Go back to the previous version | `rollback` | Stopped |
 | Allow updates from the browser | `update-operator grant` | Any |

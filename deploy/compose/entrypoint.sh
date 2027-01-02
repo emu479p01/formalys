@@ -6,7 +6,7 @@
 #   recover        NAME
 #   move-origin    NEW
 #   health
-#   versions / update-check / update-fetch / update-apply / rollback
+#   versions / update-check / update-fetch / update-apply / update-delete / rollback
 #   update-operator grant|revoke|list
 #   setup-code / recover-owner EMAIL / key-export
 set -euo pipefail
@@ -17,7 +17,7 @@ export FORMALYS_HOME="${FORMALYS_HOME:-/data/home}"
 export FORMALYS_VOLUME="${FORMALYS_VOLUME:-/data}"
 
 usage() {
-  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW|health|versions|update-check|update-fetch|update-apply VERSION|rollback|update-operator ...|setup-code|recover-owner EMAIL|key-export]" >&2
+  echo "usage: entrypoint.sh [serve|backup|verify-backup NAME|recover NAME|move-origin NEW|health|versions|update-check|update-fetch|update-apply VERSION|update-delete VERSION|rollback|update-operator ...|setup-code|recover-owner EMAIL|key-export]" >&2
   exit 2
 }
 
@@ -98,6 +98,10 @@ case "$cmd" in
   update-apply)
     [[ $# -eq 2 ]] || usage
     exec ./formalys-home update-apply "$2"
+    ;;
+  update-delete)
+    [[ $# -eq 2 ]] || usage
+    exec ./formalys-home update-delete "$2"
     ;;
   rollback)
     shift

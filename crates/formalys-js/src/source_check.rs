@@ -437,9 +437,23 @@ impl<'a> Iterator for Tokens<'a> {
             stack[at].classes.pop();
         }
         // Where a member of a class body starts, `class` can only be its name.
+        // The same holds after a field without a value that is named like a keyword:
+        // the name began a member itself.
+        let bare_field = newline
+            && previous.is_some_and(|name| {
+                name.kind == Kind::Word
+                    && last[1].is_some_and(|(t, _)| {
+                        matches!(t.text, "{" | "}" | ";" | "static")
+                            // On a new line after a value, `in` and `instanceof` go on with it.
+                            || (name.newline
+                                && t.operand
+                                && !matches!(name.text, "in" | "instanceof"))
+                    })
+            });
         let member = matches!(inside, Open::Class { .. })
             && (matches!(before, "{" | "}" | ";" | "static")
-                || (newline && previous.is_some_and(|t| t.operand)));
+                || (newline && previous.is_some_and(|t| t.operand))
+                || bare_field);
         if kind == Kind::Word && token.text == "class" && !property && !member {
             let value = expression_follows(last, newline);
             stack

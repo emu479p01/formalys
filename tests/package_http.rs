@@ -1169,3 +1169,286 @@ async fn a_foreign_app_manifest_in_a_package_reveals_nothing() {
     }
     assert_eq!(answers[0], answers[1]);
 }
+
+fn versioned_app(core: Option<&str>) -> Value {
+    let mut app = sales_app();
+    if let Some(version) = core {
+        app["models"][0]["version"] = json!(version);
+    }
+    app
+}
+
+async fn put_app(h: &Harness, app: Value) -> (StatusCode, Value) {
+    let name = app["name"].as_str().unwrap();
+    let path = format!("/api/designer/artifacts/app/{name}");
+    send(&h.app, "PUT", &path, Some(owner()), Some(app.clone())).await
+}
+
+async fn installed(h: &Harness, name: &str) -> Value {
+    let (status, body) = send(
+        &h.app,
+        "GET",
+        "/api/system/apps-models",
+        Some(owner()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["name"] == name)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+async fn export_scope(h: &Harness, scope: &str) -> Vec<u8> {
+    let (method, path, body) = match scope {
+        "app" => ("GET", "/api/designer/packages/app/sales/export", None),
+        "model" => (
+            "GET",
+            "/api/designer/packages/model/sales/Core/export",
+            None,
+        ),
+        _ => (
+            "POST",
+            "/api/designer/packages/models/sales/export",
+            Some(json!({"mode":"promotion","models":["Core"]})),
+        ),
+    };
+    let (status, bytes, _) = send_raw(
+        &h.app,
+        method,
+        path,
+        Some(owner()),
+        body.as_ref().map(|_| "application/json"),
+        body.map(|body| body.to_string().into_bytes())
+            .unwrap_or_default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{scope}");
+    bytes
+}
+
+async fn confirm(h: &Harness, preview: &Value, extra: Value) -> (StatusCode, Value) {
+    let mut body = json!({
+        "previewId": preview["previewId"],
+        "confirmation": true,
+        "confirmHighRisk": true,
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(owner()),
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_older_package_is_named_and_needs_its_own_confirmation() {
+    for scope in ["app", "model", "models"] {
+        let h = harness("DEV");
+        seed_sales(&h).await;
+        let (status, body) = put_app(&h, versioned_app(Some("1.0.0-rc.2"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let package = export_scope(&h, scope).await;
+        put_app(&h, versioned_app(Some("1.0.0"))).await;
+
+        let (status, preview) = preview_bytes(&h, owner(), package).await;
+        assert_eq!(status, StatusCode::OK, "{scope} {preview}");
+        assert_eq!(
+            preview["package"]["versions"],
+            json!([{"model":"Core","layer":"CUS","installed":"1.0.0","incoming":"1.0.0-rc.2","older":true}]),
+            "{scope}"
+        );
+        let before = installed(&h, "sales").await;
+        for extra in [json!({}), json!({"confirmOlderVersion": false})] {
+            let (status, body) = confirm(&h, &preview, extra).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{scope} {body}");
+            assert_eq!(body["code"], "older_version_unconfirmed", "{scope} {body}");
+        }
+        assert_eq!(installed(&h, "sales").await["version"], before["version"]);
+        let (status, body) = confirm(&h, &preview, json!({"confirmOlderVersion": true})).await;
+        assert_eq!(status, StatusCode::OK, "{scope} {body}");
+        assert_eq!(installed(&h, "sales").await["version"], "1.0.0-rc.2");
+    }
+}
+
+#[tokio::test]
+async fn packages_that_are_not_older_need_no_further_confirmation() {
+    for (here, there) in [
+        (Some("1.2.0"), Some("1.10.0")),
+        (Some("1.2.0"), Some("1.2.0")),
+        (None, Some("1.0.0")),
+        (Some("1.0.0"), None),
+        (None, None),
+    ] {
+        let source = harness("DEV");
+        seed_sales(&source).await;
+        put_app(&source, versioned_app(there)).await;
+        let package = export_scope(&source, "app").await;
+        let h = harness("DEV");
+        seed_sales(&h).await;
+        put_app(&h, versioned_app(here)).await;
+        let (status, preview) = preview_bytes(&h, owner(), package).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(
+            preview["package"]["versions"],
+            json!([{"model":"Core","layer":"CUS","installed":here,"incoming":there,"older":false}])
+        );
+        let (status, body) = confirm(&h, &preview, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{here:?} {there:?} {body}");
+        assert_eq!(installed(&h, "sales").await["version"], json!(there));
+    }
+}
+
+#[tokio::test]
+async fn the_version_is_compared_with_the_workspace_at_confirmation() {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    put_app(&h, versioned_app(Some("1.0.0"))).await;
+    let package = export_scope(&h, "app").await;
+    let (status, preview) = preview_bytes(&h, owner(), package).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["package"]["versions"][0]["older"], false);
+    put_app(&h, versioned_app(Some("2.0.0"))).await;
+    let (status, body) = confirm(&h, &preview, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "stale_revision", "{body}");
+    assert_eq!(installed(&h, "sales").await["version"], "2.0.0");
+}
+
+#[tokio::test]
+async fn the_app_shows_its_base_version_and_each_layer_its_own() {
+    let h = harness("DEV");
+    seed_layered(&h).await;
+    let manifest = |base: &str| {
+        json!({"kind":"app","name":"sample","label":"Production label","models":[
+            {"name":"Custom","layer":"CUS","version":"0.3.0"},
+            {"name":"Base","layer":"SYS","version":base},
+            {"name":"Dev","layer":"DEV"}
+        ]})
+    };
+    let (status, body) = put_app(&h, manifest("1.4.0")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let app = installed(&h, "sample").await;
+    assert_eq!(app["version"], "1.4.0");
+    let versions = |app: &Value| {
+        app["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| (model["name"].clone(), model["version"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        versions(&app),
+        [
+            (json!("Custom"), json!("0.3.0")),
+            (json!("Base"), json!("1.4.0")),
+            (json!("Dev"), Value::Null)
+        ]
+    );
+
+    // A vendor update of the base keeps the version of the layer on top.
+    let vendor = harness("DEV");
+    seed_layered(&vendor).await;
+    put_app(&vendor, manifest("1.5.0")).await;
+    let (status, package, _) = send_raw(
+        &vendor.app,
+        "POST",
+        "/api/designer/packages/models/sample/export",
+        Some(owner()),
+        Some("application/json"),
+        json!({"mode":"vendor","models":["Base"]})
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, preview) = preview_bytes(&h, owner(), package).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["package"]["versions"],
+        json!([{"model":"Base","layer":"SYS","installed":"1.4.0","incoming":"1.5.0","older":false}])
+    );
+    let (status, body) = confirm(&h, &preview, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let app = installed(&h, "sample").await;
+    assert_eq!(app["version"], "1.5.0");
+    assert_eq!(versions(&app)[0].1, "0.3.0");
+}
+
+#[tokio::test]
+async fn a_badly_written_version_is_refused_everywhere() {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    let (status, body) = put_app(&h, versioned_app(Some("v1.0.0"))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["diagnostics"][0]["code"], "invalid_version", "{body}");
+    let snapshot = send(&h.app, "GET", "/api/designer/snapshot", Some(owner()), None)
+        .await
+        .1;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(json!({
+            "version": 1,
+            "baseRevision": snapshot["revision"],
+            "source": "designer",
+            "operations": [{"op":"upsert","kind":"app","name":"sales","artifact":versioned_app(Some("1.0"))}]
+        })),
+    )
+    .await;
+    assert_eq!(
+        body["diagnostics"][0]["code"], "invalid_version",
+        "{status} {body}"
+    );
+    for scope in ["app", "models"] {
+        let mut package: Value = serde_json::from_slice(&export_scope(&h, scope).await).unwrap();
+        for artifact in package["artifacts"].as_array_mut().unwrap() {
+            if artifact["kind"] == "app" {
+                artifact["models"][0]["version"] = json!("1.0.0+build");
+            }
+        }
+        if scope == "models" {
+            package["scope"]["models"][0]["version"] = json!("1.0.0+build");
+        }
+        let (status, body) = preview_bytes(&h, owner(), repack(package)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{scope} {body}");
+        assert!(
+            body.to_string().contains("MAJOR.MINOR.PATCH"),
+            "{scope} {body}"
+        );
+    }
+    assert_eq!(installed(&h, "sales").await["version"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_version_stored_before_versions_were_checked_still_loads() {
+    let h = harness("DEV");
+    seed_sales(&h).await;
+    for stored in ["\"2026 spring\"", "7"] {
+        exec(
+            &h.dir,
+            &format!(
+                "UPDATE FW_Artifact SET json = json_set(json, '$.models[0].version', json('{stored}')) WHERE kind='app' AND name='sales';"
+            ),
+        );
+        let (status, body) =
+            send(&h.app, "POST", "/api/designer/reload", Some(owner()), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let app = installed(&h, "sales").await;
+        assert_eq!(app["name"], "sales", "{stored}");
+        assert_eq!(app["version"], Value::Null, "{stored}");
+        assert_eq!(app["models"][0]["version"], Value::Null, "{stored}");
+    }
+}

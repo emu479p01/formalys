@@ -134,7 +134,7 @@ async fn start_runner(dir: &Path) -> PathBuf {
                 }
                 let result = if op == "status" {
                     json!({
-                        "runner":"1.0.0","current":"1.0.0","previous":null,"highest_healthy":"1.0.0",
+                        "features":["restore","delete_staged"],"runner":"1.0.0","current":"1.0.0","previous":null,"highest_healthy":"1.0.0",
                         "latest":null,"staged":[],"last_switch":null,"job":null,"now":1
                     })
                 } else {
@@ -213,6 +213,10 @@ async fn owner_can_use_every_update_route() {
         (
             "/api/updates/rollback",
             json!({"version":"1.0.0","if_current":"1.0.1","confirm":true}),
+        ),
+        (
+            "/api/updates/delete",
+            json!({"version":"0.9.0","if_current":"1.0.0","confirm":true}),
         ),
     ] {
         let (status, body) = send(
@@ -380,6 +384,11 @@ async fn missing_session_and_non_owner_are_denied_on_each_route() {
         (
             "/api/updates/rollback",
             r#"{"version":"1.0.0","if_current":"1.0.1","confirm":true}"#,
+            "application/json",
+        ),
+        (
+            "/api/updates/delete",
+            r#"{"version":"0.9.0","if_current":"1.0.0","confirm":true}"#,
             "application/json",
         ),
     ];
@@ -773,6 +782,69 @@ async fn a_restore_says_why_the_runner_cannot_do_it() {
         assert!(calls.lock().unwrap().is_empty());
     }
     assert_eq!(restore_audit(&fixture), ["failed"; 4]);
+    unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
+    fs::remove_dir_all(fixture.dir).unwrap();
+}
+
+async fn delete(fixture: &Fixture, token: &str, payload: &str) -> (StatusCode, Value) {
+    send(
+        &fixture.app,
+        request(
+            "POST",
+            "/api/updates/delete",
+            Some(token),
+            Body::from(payload.to_owned()),
+            &[
+                ("content-type", "application/json"),
+                ("x-formalys-update-id", &update_id()),
+            ],
+        ),
+    )
+    .await
+}
+
+/// The runner belongs to the image or kit, so an older one is not sent the request.
+#[tokio::test]
+async fn a_deletion_reaches_only_a_runner_that_can_do_it() {
+    let _guard = env_lock().lock().await;
+    let fixture = fixture();
+    let owner = fixture.owner_token.clone();
+    let good = r#"{"version":"1.0.1","if_current":"1.0.0","confirm":true}"#;
+
+    for features in [None, Some(json!(["restore"]))] {
+        let (sock, calls) = restore_runner(&fixture.dir, features, true);
+        unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+        let (status, body) = delete(&fixture, &owner, good).await;
+        assert_eq!(
+            (status.as_u16(), body["code"].as_str()),
+            (409, Some("runner_old")),
+            "{body}"
+        );
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    let (sock, calls) = restore_runner(&fixture.dir, Some(json!(["delete_staged"])), true);
+    unsafe { std::env::set_var("FORMALYS_UPDATE_SOCKET", &sock) };
+    for payload in [
+        r#"{"version":"1.0.1","if_current":"1.0.0","confirm":false}"#,
+        r#"{"version":"1.0.1","confirm":true}"#,
+        r#"{"version":"../x","if_current":"1.0.0","confirm":true}"#,
+    ] {
+        let (status, body) = delete(&fixture, &owner, payload).await;
+        assert_eq!(status, 400, "{payload} {body}");
+    }
+    let (status, _) = delete(&fixture, &fixture.other_token, good).await;
+    assert_eq!(status, 403);
+    assert!(calls.lock().unwrap().is_empty());
+    let (status, body) = delete(&fixture, &owner, good).await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["op"], "delete");
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls[0]["op"], "delete");
+    assert_eq!(
+        calls[0]["args"],
+        json!({"version":"1.0.1","if_current":"1.0.0","confirm":true})
+    );
     unsafe { std::env::remove_var("FORMALYS_UPDATE_SOCKET") };
     fs::remove_dir_all(fixture.dir).unwrap();
 }

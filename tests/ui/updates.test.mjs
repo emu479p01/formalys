@@ -8,6 +8,7 @@ import {
   imageCommands,
   isActiveJob,
   latestState,
+  normalizeUpdateStatus,
   phaseKey,
   pollDelay,
   statusKey,
@@ -21,7 +22,7 @@ const RUNNER_ERROR_CODES = [
   'id_expired', 'busy', 'id_conflict', 'stale_selection', 'timeout',
   'unavailable', 'unsupported_protocol', 'storage', 'network', 'verification',
   'incompatible', 'downgrade', 'legacy_target', 'no_space', 'interrupted',
-  'snapshot_failed', 'trial_failed', 'recovery_failed', 'certificates', 'rate_limited',
+  'snapshot_failed', 'trial_failed', 'recovery_failed', 'certificates', 'rate_limited', 'in_use',
 ];
 
 const ID = '1700000000-0123456789abcdef0123456789abcdef';
@@ -246,4 +247,29 @@ test('a lost connection or an HTTP timeout is retried, not final', async () => {
   } finally {
     mock.timers.reset();
   }
+});
+
+test('a release can be deleted only when the runner has the feature and says it is removable', () => {
+  const staged = [
+    { version: '1.0.2', source: 'signed', eligible: true, removable: true },
+    { version: '1.0.1', source: 'bundled', eligible: false },
+  ];
+  const now = normalizeUpdateStatus({ features: ['restore', 'delete_staged'], staged });
+  assert.equal(now.canDelete, true);
+  assert.deepEqual(now.staged.map((s) => Boolean(s.removable)), [true, false]);
+  // An older runner sends neither.
+  assert.equal(normalizeUpdateStatus({ features: ['restore'], staged }).canDelete, false);
+  assert.equal(normalizeUpdateStatus({ staged }).canDelete, false);
+});
+
+test('a deletion that finds nothing speaks of the release, in both languages', () => {
+  assert.equal(errorKey('not_found', 'delete'), 'ui.settings.updates.err.release_not_found');
+  assert.equal(errorKey('not_found', 'fetch'), 'ui.settings.updates.err.not_found');
+  assert.equal(phaseKey({ phase: 'deleting' }), 'ui.settings.updates.phase.deleting');
+  const keys = ['deleteBtn', 'deleteConfirm', 'err.release_not_found', 'phase.deleting'];
+  for (const locale of ['en', 'th']) {
+    setLocale(locale);
+    for (const key of keys.map((k) => `ui.settings.updates.${k}`)) assert.notEqual(t(key), key, `${locale} ${key}`);
+  }
+  setLocale('en');
 });

@@ -734,6 +734,22 @@ pub struct AppModel {
     pub layer: Layer,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<Value>,
+    /// The release of this model, as its maker writes it. A stored value that
+    /// is not a version reads as none.
+    #[serde(
+        default,
+        deserialize_with = "stored_version",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub version: Option<String>,
+}
+
+fn stored_version<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let value = Value::deserialize(input)?;
+    Ok(value
+        .as_str()
+        .filter(|text| super::validate::is_version(text))
+        .map(str::to_string))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

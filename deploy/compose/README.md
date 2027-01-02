@@ -210,6 +210,9 @@ docker compose run --rm --no-deps formalys update-apply VERSION
 docker compose up -d --wait
 ```
 
+`docker compose run --rm --no-deps formalys update-delete VERSION` deletes a
+staged version that is no longer needed.
+
 Browser updates and rollbacks require signed releases. To allow them, run
 `docker compose run --rm --no-deps formalys update-operator grant` once on the
 host. Run it again after ownership is transferred.

@@ -10,7 +10,7 @@ use super::{Audit, OutputError, ReadCtx};
 use crate::data::decimal::Decimal;
 use crate::data::view::{RowFilter, read_rows, rows_beyond};
 use crate::data::{DataError, DataPolicy};
-use crate::meta::{FieldMeta, ReportMeta, TableMeta, validate_report_layout};
+use crate::meta::{FieldMeta, LocaleResolver, ReportMeta, TableMeta, validate_report_layout};
 use base64::Engine as _;
 use formalys_report::{Images, Picture, Record, Report, Wrap, layout, render};
 use serde_json::{Map, Value, json};
@@ -74,9 +74,50 @@ fn list<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
         .flatten()
 }
 
+/// The name of a parameter as the report page shows it.
+fn parameter_label(
+    ctx: &ReadCtx<'_>,
+    report: &ReportMeta,
+    table: &TableMeta,
+    parameter: &Value,
+) -> String {
+    let stored = || {
+        parameter
+            .get("label")
+            .and_then(Value::as_str)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
+    };
+    let own = LocaleResolver::new(&ctx.registry).report_parameter(
+        &report.name,
+        report.app.as_deref(),
+        parameter,
+        &ctx.locale,
+    );
+    if let Some(label) = own.or_else(stored) {
+        return label;
+    }
+    let field = str_of(parameter, "field");
+    let label = ctx
+        .translate(
+            &format!("table.{}.field.{field}.label", table.name),
+            table.app.as_deref(),
+        )
+        .or_else(|| field_of(table, field).and_then(|item| item.label.clone()))
+        .unwrap_or_else(|| field.to_string());
+    match str_of(parameter, "operator") {
+        operator @ ("from" | "to") => Language::of(&ctx.locale)
+            .word(operator)
+            .replace("{label}", &label),
+        _ => label,
+    }
+}
+
 /// Declared `param.<field>.<operator>` values as filters.
 fn filters(
+    ctx: &ReadCtx<'_>,
     report: &ReportMeta,
+    table: &TableMeta,
     request: &HashMap<String, String>,
 ) -> Result<Vec<RowFilter>, OutputError> {
     let declared: BTreeMap<String, &Value> = report
@@ -100,10 +141,7 @@ fn filters(
         let value = request.get(&key).filter(|value| !value.is_empty());
         let field = str_of(parameter, "field").to_string();
         if parameter.get("required").and_then(Value::as_bool) == Some(true) && value.is_none() {
-            let label = parameter
-                .get("label")
-                .and_then(Value::as_str)
-                .unwrap_or(&field);
+            let label = parameter_label(ctx, report, table, parameter);
             return Err(
                 DataError::BadRequest(format!("Report parameter '{label}' is required")).into(),
             );
@@ -410,12 +448,22 @@ struct Summed {
     found: Vec<Token>,
 }
 
-fn translate_column(ctx: &ReadCtx<'_>, table: &TableMeta, column: &Value) -> String {
+/// `own` is the key of this column in the report itself.
+fn translate_column(
+    ctx: &ReadCtx<'_>,
+    report: &ReportMeta,
+    own: &str,
+    table: &TableMeta,
+    column: &Value,
+) -> String {
     let field = str_of(column, "field");
-    column
-        .get("label")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    ctx.translate(own, report.app.as_deref())
+        .or_else(|| {
+            column
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .or_else(|| {
             ctx.translate(
                 &format!("table.{}.field.{field}.label", table.name),
@@ -429,6 +477,8 @@ fn translate_column(ctx: &ReadCtx<'_>, table: &TableMeta, column: &Value) -> Str
 /// Points every band at its value keys and collects the totals.
 fn rewrite_bands(
     ctx: &ReadCtx<'_>,
+    report: &ReportMeta,
+    line: bool,
     bands: &mut Value,
     source: &mut Source<'_>,
     place: impl Fn(&str) -> Place,
@@ -446,6 +496,15 @@ fn rewrite_bands(
                     element["field"] = json!(key);
                 }
                 "text" => {
+                    let key = format!(
+                        "report.{}.element.{}.text",
+                        report.name,
+                        str_of(element, "id")
+                    );
+                    // Translated first, so that its tokens are filled in below.
+                    if let Some(text) = ctx.translate(&key, report.app.as_deref()) {
+                        element["text"] = json!(text);
+                    }
                     let text = str_of(element, "text").to_string();
                     let found = tokens(&text);
                     if !found.is_empty() {
@@ -469,8 +528,15 @@ fn rewrite_bands(
             .and_then(|item| item.get_mut("columns"))
             .and_then(Value::as_array_mut);
         for column in columns.into_iter().flatten() {
-            let label = translate_column(ctx, source.table, column);
             let field = str_of(column, "field").to_string();
+            let own = match line {
+                true => format!(
+                    "report.{}.line.{}.column.{field}.label",
+                    report.name, source.table.name
+                ),
+                false => format!("report.{}.column.{field}.label", report.name),
+            };
+            let label = translate_column(ctx, report, &own, source.table, column);
             let format = column.get("format").and_then(Value::as_str);
             let key = source.want(&field, format);
             column["label"] = json!(label);
@@ -658,7 +724,7 @@ fn read(
                 values: vec![json!(id)],
             }]
         }
-        None => filters(meta, request)?,
+        None => filters(ctx, meta, main_table, request)?,
     };
     if preflight && single.is_none() {
         let truncated = rows_beyond(
@@ -742,12 +808,13 @@ fn read(
                 Place::Main
             }
         };
-        rewrite_bands(ctx, bands, &mut main, place, &mut summed);
+        rewrite_bands(ctx, meta, false, bands, &mut main, place, &mut summed);
     }
     let sources = value.get_mut("lineSources").and_then(Value::as_array_mut);
     for (index, (source, child)) in sources.into_iter().flatten().zip(&mut children).enumerate() {
         if let Some(bands) = source.get_mut("bands") {
-            rewrite_bands(ctx, bands, child, |_| Place::Line(index), &mut summed);
+            let place = |_: &str| Place::Line(index);
+            rewrite_bands(ctx, meta, true, bands, child, place, &mut summed);
         }
     }
 

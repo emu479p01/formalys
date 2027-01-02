@@ -10,6 +10,7 @@ Every released version, newest first. Each version links to its release notes.
 
 | Version | Date | Summary |
 |---|---|---|
+| [1.13.0](docs/releases/1.13.0.md) | 2027-01-02 | Apps appear in the language of each person, every application has a version, and staged updates can be deleted. |
 | [1.12.1](docs/releases/1.12.1.md) | 2027-01-02 | Saves wait less in an instance with very much script code, and a confirmation notices what changed after you looked. |
 | [1.12.0](docs/releases/1.12.0.md) | 2026-12-31 | Other people can save while a large package or the removal of an application is prepared. |
 | [1.11.0](docs/releases/1.11.0.md) | 2026-12-31 | Function results stay behind View details, attachments show who added them, and the Designer and the role list show only what you need. |

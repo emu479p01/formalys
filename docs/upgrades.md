@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.13.0](#moving-to-1130)
 - [Moving to 1.12.1](#moving-to-1121)
 - [Moving to 1.12.0](#moving-to-1120)
 - [Moving to 1.11.0](#moving-to-1110)
@@ -23,6 +24,15 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.13.0
+
+1.13.0 keeps schema 11. Update from 1.12.1 in the browser or on the command line; records and settings stay.
+
+- **Translations** that were stored before but had no effect now appear. Look at them in the Designer before you update, and see [Translate an app](translations.md).
+- **Deleting a staged version** needs the 1.13.0 image or Home kit on the server once. An update from the browser does not replace it.
+- **Table imports** stop with "Workspace changed" when someone publishes a change while the file is being read. Upload the file again.
+- **Rollback to 1.12.1** needs no preparation. 1.12.1 does not show application versions or translated labels.
 
 ## Moving to 1.12.1
 

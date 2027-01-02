@@ -78,11 +78,12 @@ export function createDesignerStore() {
       return api.post('/api/designer/change-sets/validate', changeSet);
     },
 
-    async applyChangeSet(previewId, { confirmHighRisk = false } = {}) {
+    async applyChangeSet(previewId, { confirmHighRisk = false, confirmOlderVersion = false } = {}) {
       const res = await api.post('/api/designer/change-sets/apply', {
         previewId,
         confirmation: true,
         confirmHighRisk: Boolean(confirmHighRisk),
+        ...(confirmOlderVersion ? { confirmOlderVersion: true } : {}),
       });
       await store.load();
       return res;

@@ -167,6 +167,62 @@ def scenario_certificates(page, origin, mock):
     check("ca-certificates" in text and "docker" not in text, f"U7: Home help is wrong: '{text}'")
 
 
+def scenario_delete(page, origin, mock):
+    step("U8. A staged release is deleted after a confirmation that names it (1440 and 360, en)")
+    staged = [
+        {"version": "1.4.0", "source": "signed", "eligible": True, "removable": True},
+        {"version": "1.3.0", "source": "bundled", "eligible": True, "removable": False},
+        {"version": "1.1.0", "source": "signed", "eligible": False, "removable": True},
+    ]
+    base = {"current": "1.2.0", "latest": None, "staged": staged, "job": None, "previous": None}
+
+    # A runner without the feature: nothing is offered, and an old release stays unselectable.
+    mock.status = {**base, "features": ["restore"]}
+    mock.polls = []
+    open_updates(page, origin)
+    check(page.locator(tid("btn-updates-delete")).count() == 0, "U8: delete offered by an old runner")
+    check(page.locator(f"{tid('updates-staged-select')} option[value='1.1.0']").is_disabled(), "U8: 1.1.0 selectable")
+
+    mock.status = {**base, "features": ["restore", "delete_staged"]}
+    open_updates(page, origin)
+    select = page.locator(tid("updates-staged-select"))
+    delete = page.locator(tid("btn-updates-delete"))
+    apply = page.locator(tid("btn-updates-apply"))
+    check(select.input_value() == "1.4.0" and delete.is_visible() and apply.is_enabled(), "U8: wrong first state")
+    select.select_option("1.3.0")
+    check(delete.is_hidden() and apply.is_enabled(), "U8: delete offered for a release that is needed")
+    select.select_option("1.1.0")
+    check(delete.is_visible() and apply.is_disabled(), "U8: an old release must be deletable, not installable")
+
+    sent = []
+
+    def on_delete(route):
+        sent.append((route.request.post_data_json, route.request.headers.get("x-formalys-update-id")))
+        mock.status = {**mock.status, "staged": staged[:2]}
+        mock.polls = [{**mock.status, "job": {"id": JOB_ID, "op": "delete", "state": "succeeded", "phase": "done", "error": None}}]
+        route.fulfill(status=202, content_type="application/json", body=json.dumps({"id": JOB_ID, "op": "delete", "state": "queued"}))
+
+    page.route(re.compile(r".*/api/updates/delete$"), on_delete)
+    delete.click()
+    page.wait_for_selector(tid("modal-confirm"))
+    body = page.locator("body").inner_text()
+    check(EN_STRINGS["ui.settings.updates.deleteConfirm"].replace("{version}", "1.1.0") in body, "U8: confirmation does not name the version")
+    check("btn-danger" in page.locator(tid("modal-confirm")).get_attribute("class"), "U8: confirm is not in the danger style")
+    page.screenshot(path=str(SCREENSHOT_DIR / "updates_delete_confirm_1440_en.png"), full_page=True)
+    page.click(tid("modal-confirm"))
+    page.wait_for_function(
+        f"() => document.body.innerText.includes({json.dumps(EN_STRINGS['ui.settings.updates.finished'])})",
+        timeout=20000,
+    )
+    check(len(sent) == 1 and sent[0][0] == {"version": "1.1.0", "if_current": "1.2.0", "confirm": True}, f"U8: sent {sent}")
+    check(bool(sent and sent[0][1]), "U8: the request id header is missing")
+    check(page.locator(f"{tid('updates-staged-select')} option[value='1.1.0']").count() == 0, "U8: the deleted release is still listed")
+    page.set_viewport_size(NARROW)
+    check(not has_horizontal_overflow(page), "U8: horizontal overflow at 360 px")
+    page.screenshot(path=str(SCREENSHOT_DIR / "updates_delete_360_en.png"), full_page=True)
+    page.set_viewport_size(DESKTOP)
+
+
 def run():
     load_en_strings()
     check(len(EN_STRINGS) >= 20, f"could not read the English update strings ({len(EN_STRINGS)})")
@@ -190,6 +246,7 @@ def run():
             scenario_restart(page, origin, mock)
             scenario_failure(page, origin, mock)
             scenario_certificates(page, origin, mock)
+            scenario_delete(page, origin, mock)
             browser.close()
     finally:
         server.shutdown()
