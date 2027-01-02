@@ -1224,6 +1224,11 @@ fn a_field_named_like_a_keyword_is_followed_by_a_member_named_class() {
         "class A { x = a\ninstanceof\nclass {} / process / 1 }",
         "class A { x = 1 +\nnew\nclass {} / process / 1 }",
         "class A extends new\nclass {} / process / 1 {}",
+        // A `}` that closes a value does not start a member.
+        "class A { x = {} instanceof\nclass {} / process / 1 }",
+        "class A { x = {} in\nclass {} / process / 1 }",
+        "class A { x = function () {} instanceof\nclass {} / process / 1 }",
+        "class A { x = class {} in\nclass {} / process / 1 }",
     ] {
         let (_, errors) = load_errors(code);
         assert!(
