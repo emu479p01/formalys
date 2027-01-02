@@ -31,7 +31,8 @@
 
 - **Translations** that were stored before but had no effect now appear. Look at them in the Designer before you update, and see [Translate an app](translations.md).
 - **Deleting a staged version** needs the 1.13.0 image or Home kit on the server once. An update from the browser does not replace it.
-- **Table imports** stop with "Workspace changed" when someone publishes a change while the file is being read. Upload the file again.
+- **Imports** stop with "Workspace changed" when the table, data entity or application they write to is removed or replaced meanwhile. Records saved before that stay counted in the message.
+- **Reports** whose line tables a person may not read no longer appear in that person's menus. Opening them was refused before.
 - **Rollback to 1.12.1** needs no preparation. 1.12.1 does not show application versions or translated labels.
 
 ## Moving to 1.12.1
