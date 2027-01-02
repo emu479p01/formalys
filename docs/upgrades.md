@@ -35,6 +35,31 @@
 - **Reports** whose line tables a person may not read no longer appear in that person's menus. Opening them was refused before.
 - **Rollback to 1.12.1** needs no preparation. 1.12.1 does not show application versions or translated labels.
 
+### Replace the Docker image
+
+For an instance that uses a published image. If you build from the kit, use the 1.13.0 Compose kit instead.
+
+1. Create and verify a backup in **Settings → Backups**, and download it. A backup does not contain the encryption keys: export them with [`key-export`](commands.md#backups-and-keys) and keep them apart.
+2. In the `.env` of that instance, set the image:
+
+   ```bash
+   FORMALYS_IMAGE=ghcr.io/emu479p01/formalys:v1.13.0
+   ```
+
+3. Replace the container:
+
+   ```bash
+   docker compose pull formalys
+   docker compose up -d --no-build --wait formalys
+   ```
+
+4. In **Settings → Updates**, select **Check for updates**, **Download release** and **Apply update**. Skip this when the instance already runs 1.13.0.
+
+> [!WARNING]
+> Do not run `docker compose down -v`: `-v` deletes the volume with your data. Do not change `FORMALYS_INSTANCE` or `FORMALYS_PROJECT`: the instance would start with a new, empty volume.
+
+An image older than 1.1.1 cannot download a release. See [Images before 1.1.1](../deploy/compose/README.md#images-before-111).
+
 ## Moving to 1.12.1
 
 1.12.1 keeps schema 11 and adds no settings to applications. Update from 1.12.0 in the browser or on the command line; records and settings stay.
