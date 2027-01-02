@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import time
 import unittest
 from pathlib import Path
 
@@ -163,6 +164,62 @@ class Delete(harness.Restore):
             self.assertEqual(runner.delete_refusal(st, current, "1.0.1", "1.0.0")[0], "storage")
         finally:
             runner.os.getuid = lambda: uid
+
+    def test_leftovers_are_removed_only_from_an_own_plain_directory(self):
+        runner = load_runner()
+        outside = self.work / "outside"
+        harness.private_write(outside / ".delete-x" / "keep", b"keep")
+        linked = self.work / "linked"
+        os.symlink(outside, linked)
+        runner.remove_leftovers(str(linked), (".delete-",))
+        self.assertTrue((outside / ".delete-x/keep").exists(), "removed through a link")
+        uid = os.getuid()
+        runner.os.getuid = lambda: uid + 1
+        try:
+            runner.remove_leftovers(str(outside), (".delete-",))
+        finally:
+            runner.os.getuid = lambda: uid
+        self.assertTrue((outside / ".delete-x/keep").exists(), "removed for another user")
+        runner.remove_leftovers(str(outside), (".delete-",))
+        self.assertFalse((outside / ".delete-x").exists())
+
+    def test_the_releases_directory_is_checked_again_before_the_rename(self):
+        self.grant()
+        self.stage("1.0.1")
+        runner = load_runner()
+        st = type("St", (), {})()
+        st.releases = str(self.state / "releases")
+        st.release_dir = lambda version: str(self.release(version))
+        moved = self.work / "moved"
+
+        def swap(*_):
+            os.rename(st.releases, moved)
+            os.symlink(moved, st.releases)
+
+        runner.bundled_version = lambda st: "1.0.0"
+        runner.remove_leftovers = swap
+        with self.assertRaises(runner.ReleaseError) as raised:
+            runner.delete_release(st, self.current(), "1.0.1")
+        self.assertEqual(raised.exception.update_code, "storage")
+        self.assertTrue((moved / "1.0.1/formalys-web").exists())
+
+    def test_a_grant_revoked_before_the_rename_deletes_nothing(self):
+        self.ready("1.0.1")
+        fd = os.open(self.state / "updater/grant.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.assertTrue(self.delete("1.0.1")["ok"])
+            self.wait(lambda: self.job()["phase"] in ("deleting", "done"), "the job did not start")
+            time.sleep(0.5)
+            self.assertTrue(self.release("1.0.1").exists(), "deleted while the grant was changing")
+            path = self.state / "updater/state.sqlite3"
+            with contextlib.closing(sqlite3.connect(path, timeout=5)) as db, db:
+                db.execute("DELETE FROM grants")
+        finally:
+            os.close(fd)
+        self.wait(self.finished, "the job did not finish")
+        self.assertEqual((self.job()["state"], self.job()["error"]), ("failed", "forbidden"), self.logs())
+        self.assertEqual(self.releases(), ["1.0.0", "1.0.1"])
 
     def test_requests_the_runner_does_not_admit(self):
         self.ready("1.0.1")
