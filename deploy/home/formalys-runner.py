@@ -104,14 +104,16 @@ BACKUP_NAME_RE = re.compile(r"^formalys-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$")
 INSTANCE_TIMEOUT = 3600
 # `instance backup-create` wants this much free space beyond the data it copies.
 BACKUP_RESERVE = 256 * 1024 * 1024
-RESTORE_FEATURES = ("restore",)
+FEATURES = ("restore", "delete_staged")
+# A release directory takes this name before it is removed, so it is never read again.
+DELETED_PREFIX = ".delete-"
 # The folders of data files that a backup set holds and a restore adds to.
 DATA_TREES = ("files", "archive", "fonts")
 ID_RE = re.compile(r"^(0|[1-9][0-9]*)-[0-9a-f]{32}$")
 ACTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 REQUEST_KEYS = ("v", "id", "op", "actor", "args")
 ACTOR_KEYS = ("account_id",)
-JOB_OPS = ("check", "fetch", "upload", "apply", "rollback", "restore")
+JOB_OPS = ("check", "fetch", "upload", "apply", "rollback", "restore", "delete")
 ALL_OPS = ("status",) + JOB_OPS
 JOB_STATES = ("queued", "running", "succeeded", "failed", "restored")
 JOB_PHASES = (
@@ -125,6 +127,7 @@ JOB_PHASES = (
     "snapshot",
     "trial",
     "restoring",
+    "deleting",
     "done",
 )
 ERROR_CODES = frozenset(
@@ -156,6 +159,7 @@ ERROR_CODES = frozenset(
         "recovery_failed",
         "backup_invalid",
         "archive_conflict",
+        "in_use",
     )
 )
 WORKER_CODES = frozenset(
@@ -180,6 +184,8 @@ WORKER_CODES = frozenset(
         "archive_conflict",
         "unsupported_protocol",
         "busy",
+        "in_use",
+        "not_found",
     )
 )
 PEERCRED_FMT = "3i"
@@ -201,6 +207,14 @@ class NetworkError(RunnerError):
 class VerifyError(RunnerError):
     def __init__(self, message):
         RunnerError.__init__(self, message, 5)
+
+
+class ReleaseError(RunnerError):
+    """A release that may not be deleted, with the code the page explains."""
+
+    def __init__(self, message, update_code):
+        RunnerError.__init__(self, message)
+        self.update_code = update_code
 
 
 def die(message, code=1):
@@ -1181,6 +1195,96 @@ def adopt_bundled(st):
     return current
 
 
+_BUNDLED_CACHE = {}
+
+
+def bundled_version(st):
+    """The version of the executable of the kit or image. Each start stages it again.
+
+    Kept until the file changes, because the status page asks at every poll.
+    """
+    info = os.lstat(st.bundled)
+    identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    known = _BUNDLED_CACHE.get(st.bundled)
+    if known is not None and known[0] == identity:
+        return known[1]
+    blob = read_regular(st.bundled, MAX_BINARY, "bundled executable")
+    with sealed_executable(blob) as fd:
+        version = about_binary(fd)["version"]
+    _BUNDLED_CACHE[st.bundled] = (identity, version)
+    return version
+
+
+def delete_refusal(st, current, version, bundled):
+    """Why a release may not be deleted, as (code, message), or None.
+
+    A roll back needs the previous release, an unfinished transaction needs both
+    of its releases, and highest_healthy is read after every switch.
+    """
+    path = st.release_dir(version)
+    pending = current.get("pending") or {}
+    if version == current.get("current"):
+        return "in_use", "version %s is the running version" % version
+    if version == current.get("previous"):
+        return "in_use", "version %s is kept for a roll back" % version
+    if version in (pending.get("target"), pending.get("from")):
+        return "in_use", "version %s is needed by an unfinished update" % version
+    if version == current.get("highest_healthy"):
+        return "in_use", "version %s is the highest version that has run here" % version
+    if version == bundled:
+        return "in_use", "version %s comes with the image or kit and would be staged again" % version
+    for directory in (st.releases, path):
+        try:
+            info = os.lstat(directory)
+        except FileNotFoundError:
+            # Also when a deletion finishes while the status is being read.
+            return "not_found", "version %s is not staged" % version
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return "storage", "the release directory of %s is not a plain directory of this user" % version
+    return None
+
+
+def own_directory(path):
+    """A directory of this user, and not a link to one."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+
+
+def remove_leftovers(base, prefixes):
+    """Remove directories that an interrupted operation left behind."""
+    if not own_directory(base):
+        return
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(base, name)
+        if name.startswith(prefixes) and os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def delete_release(st, current, version):
+    """Delete one staged release. The caller holds the control lock."""
+    refusal = delete_refusal(st, current, version, bundled_version(st))
+    if refusal:
+        raise ReleaseError(refusal[1], refusal[0])
+    remove_leftovers(st.releases, DELETED_PREFIX)
+    # Renamed first: the version is then wholly there or wholly gone.
+    trash = os.path.join(st.releases, DELETED_PREFIX + os.urandom(8).hex())
+    if not own_directory(st.releases):
+        raise ReleaseError("the releases directory is not a plain directory of this user", "storage")
+    os.rename(st.release_dir(version), trash)
+    fsync_dir(st.releases)
+    maybe_test_crash(st, "delete-renamed")
+    shutil.rmtree(trash, ignore_errors=True)
+    fsync_dir(st.releases)
+    log_update(st, "deleted staged %s" % version)
+
+
 def db_sidecars(db):
     return {
         "journal": db + "-journal",
@@ -2055,6 +2159,14 @@ def cmd_update_apply(st, version):
     return 0
 
 
+def cmd_update_delete(st, version):
+    parse_version(version)
+    current = adopt_bundled(st)
+    delete_release(st, current, version)
+    print("deleted: %s" % version)
+    return 0
+
+
 def cmd_rollback(st, restore_backup):
     current = adopt_bundled(st)
     if current.get("pending"):
@@ -2147,6 +2259,8 @@ def build_parser():
     p_fetch.add_argument("--file")
     p_apply = sub.add_parser("update-apply")
     p_apply.add_argument("version")
+    p_delete = sub.add_parser("update-delete")
+    p_delete.add_argument("version")
     p_roll = sub.add_parser("rollback")
     p_roll.add_argument("--restore-backup", action="store_true")
     sub.add_parser("start-native")
@@ -2920,6 +3034,10 @@ def staged_list(st, current):
         return items
     names = [name for name in os.listdir(st.releases) if VERSION_RE.fullmatch(name)]
     names.sort(key=parse_version, reverse=True)
+    try:
+        bundled = bundled_version(st)
+    except (RunnerError, OSError, subprocess.TimeoutExpired):
+        bundled = None
     for name in names:
         if current and name == current.get("current"):
             continue
@@ -2932,6 +3050,9 @@ def staged_list(st, current):
                 "version": name,
                 "source": rel["source"],
                 "eligible": version_eligible(st, name, current, check=update_protocol_shown),
+                # Without the bundled version nothing is offered: a deletion would refuse.
+                "removable": bool(current) and bundled is not None
+                and delete_refusal(st, current, name, bundled) is None,
             }
         )
         if len(items) >= STAGED_LIMIT:
@@ -3058,13 +3179,13 @@ def status_payload(st, conn, receipt_id=None):
         "last_switch": last_switch,
         "job": job,
         "now": int(time.time()),
-        "features": list(RESTORE_FEATURES),
+        "features": list(FEATURES),
     }
 
 
 def map_runner_error(exc):
     text = str(exc).lower()
-    if isinstance(exc, NetworkError):
+    if isinstance(exc, (NetworkError, ReleaseError)):
         return exc.update_code
     if "download" in text or "network" in text:
         return "network"
@@ -3225,7 +3346,7 @@ def parse_op_args(op, args, req_id):
         if not valid_backup_name(args.get("name")) or args.get("confirm") is not True:
             raise ProtocolError("bad_request", req_id)
         return
-    if op in ("apply", "rollback"):
+    if op in ("apply", "rollback", "delete"):
         try:
             require_keys(args, ("version", "if_current", "confirm"), "args")
             parse_version(require_str(args.get("version"), "version"))
@@ -3470,15 +3591,9 @@ def clean_leftovers(st):
     for base, prefixes in (
         (st.backup_sets, (".scratch-", ".delete-")),
         (st.state, ("formalys-snap-", ".restore-")),
+        (st.releases, (DELETED_PREFIX,)),
     ):
-        try:
-            names = os.listdir(base)
-        except OSError:
-            continue
-        for name in names:
-            path = os.path.join(base, name)
-            if name.startswith(prefixes) and os.path.isdir(path) and not os.path.islink(path):
-                shutil.rmtree(path, ignore_errors=True)
+        remove_leftovers(base, prefixes)
 
 
 def reconcile_jobs(st, conn):
@@ -4104,6 +4219,20 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
             require_disk(st, MAX_BUNDLE + DISK_RESERVE)
             cmd_update_fetch(st, req["args"]["version"], None, browser=True)
             target = req["args"]["version"]
+        elif req["op"] == "delete":
+            target = req["args"]["version"]
+            update_job(conn, req["id"], state="running", phase="deleting", at=utc_now(), target=target)
+            conn.commit()
+            if req["args"]["if_current"] != frm:
+                raise ProtocolError("stale_selection")
+            # A revoke waits from this check until the release is gone. The control
+            # lock is taken first, as in a restore; a revoke takes only this one.
+            grant_fd = acquire_grant_lock(st)
+            try:
+                require_grant(st, conn, req["id"], req["actor"]["account_id"])
+                delete_release(st, current, target)
+            finally:
+                os.close(grant_fd)
         else:
             update_job(conn, req["id"], state="running", phase="verifying", at=utc_now())
             conn.commit()
@@ -4579,7 +4708,7 @@ def main(argv):
     try:
         return dispatch_cli(st, args)
     except RunnerError as exc:
-        if args.cmd in ("update-check", "update-fetch", "update-apply", "rollback", "update-operator"):
+        if args.cmd in UPDATE_CLI_COMMANDS + ("update-operator",):
             try:
                 audit_cli(st, args.cmd.replace("update-", ""), None, None, None, error="storage", phase="done")
             except Exception:
@@ -4587,7 +4716,7 @@ def main(argv):
         raise exc
 
 
-UPDATE_CLI_COMMANDS = ("update-check", "update-fetch", "update-apply", "rollback")
+UPDATE_CLI_COMMANDS = ("update-check", "update-fetch", "update-apply", "update-delete", "rollback")
 
 
 def dispatch_cli(st, args):
@@ -4644,6 +4773,10 @@ def dispatch_update_cli(st, args):
         if current and current.get("pending"):
             txid = current["pending"].get("txid")
         audit_cli(st, "apply", current.get("current") if current else None, args.version, txid)
+        return rc
+    if args.cmd == "update-delete":
+        rc = cmd_update_delete(st, args.version)
+        audit_cli(st, "delete", None, args.version, None)
         return rc
     if args.cmd == "rollback":
         rc = cmd_rollback(st, args.restore_backup)

@@ -424,12 +424,31 @@ export function renderAppEditor({ draft: rawDraft, store, readOnly, onChange }) 
         },
       }, LAYERS.map((l) => el('option', { value: l, text: l, selected: l === (m.layer || 'DEV') })));
 
+      const mVersion = el('input', {
+        type: 'text',
+        className: 'input mono',
+        disabled: readOnly,
+        maxlength: 64,
+        placeholder: '1.0.0',
+        value: m.version || '',
+        'data-testid': `app-model-version-${idx}`,
+        onInput: () => {
+          const version = mVersion.value.trim();
+          if (version) m.version = version;
+          else delete m.version;
+          onChange();
+        },
+      });
+      const versionField = labelled(t('ui.designer.version'), mVersion);
+      versionField.appendChild(el('p', { className: 'field-hint', text: t('ui.designer.versionHelp') }));
+
       modelsHost.appendChild(
         el('div', { className: 'editor-row-card' }, [
           el('div', { className: 'form-grid' }, [
             labelled(t('ui.designer.modelLabel'), mLabel),
             labelled(t('ui.designer.modelName'), mName),
             labelled(t('ui.designer.layer'), mLayer),
+            versionField,
           ]),
           !readOnly
             ? el('div', { className: 'row-actions' }, [

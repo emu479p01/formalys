@@ -1168,6 +1168,77 @@ fn a_field_named_class_opens_no_class() {
 }
 
 #[test]
+fn a_field_named_like_a_keyword_is_followed_by_a_member_named_class() {
+    let names = [
+        "new",
+        "do",
+        "in",
+        "of",
+        "return",
+        "typeof",
+        "delete",
+        "void",
+        "instanceof",
+        "throw",
+        "case",
+        "yield",
+        "await",
+        "else",
+        "break",
+        "continue",
+        "static of",
+        "static",
+        "get",
+        "set",
+        "async",
+    ];
+    for name in names {
+        for code in [
+            format!("class A {{ {name}\nclass\nm() {{ process }} }}"),
+            format!("class A {{ a() {{}} {name}\nclass\nm() {{ process }} }}"),
+            format!("class A {{ a; {name}\nclass\nm() {{ process }} }}"),
+            format!("class A {{ {name};\nclass\nm() {{ process }} }}"),
+        ] {
+            let (_, errors) = load_errors(&code);
+            assert!(
+                errors.len() == 1 && errors[0].contains("process"),
+                "{code}: {errors:?}"
+            );
+        }
+    }
+    // A field with a value may end its line before the name.
+    for name in ["new", "do", "of", "yield"] {
+        let code = format!("class A {{ a = 1\n{name}\nclass\nm() {{ process }} }}");
+        let (_, errors) = load_errors(&code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("process"),
+            "{code}: {errors:?}"
+        );
+    }
+    // In a value, the keyword still takes the class on the next line.
+    for code in [
+        "class A { x = new\nclass {} / process / 1 }",
+        "class A { x = typeof\nclass {} / process / 1 }",
+        "class A { x = a in\nclass {} / process / 1 }",
+        "class A { x = a\nin\nclass {} / process / 1 }",
+        "class A { x = a\ninstanceof\nclass {} / process / 1 }",
+        "class A { x = 1 +\nnew\nclass {} / process / 1 }",
+        "class A extends new\nclass {} / process / 1 {}",
+        // A `}` that closes a value does not start a member.
+        "class A { x = {} instanceof\nclass {} / process / 1 }",
+        "class A { x = {} in\nclass {} / process / 1 }",
+        "class A { x = function () {} instanceof\nclass {} / process / 1 }",
+        "class A { x = class {} in\nclass {} / process / 1 }",
+    ] {
+        let (_, errors) = load_errors(code);
+        assert!(
+            errors.len() == 1 && errors[0].contains("process"),
+            "{code}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn a_line_after_break_or_continue_may_start_with_a_regular_expression() {
     for code in [
         "for (;;) { break\n/process/.test('x'); }",

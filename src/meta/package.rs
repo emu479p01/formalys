@@ -3,6 +3,7 @@
 use indexmap::IndexMap;
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 
 const FORMAT: &str = "emuframework-metadata";
 
@@ -382,6 +383,42 @@ fn layer_rank(manifest: &Value, artifact: &Value) -> Option<usize> {
         .position(|layer| model.get("layer").and_then(Value::as_str) == Some(layer))
 }
 
+/// The version of each model of `next`, beside the installed one. `older` only
+/// when both are set and the next one is lower.
+pub(crate) fn model_versions(installed: Option<&Value>, next: &Value) -> Vec<Value> {
+    let version = |model: &Value| {
+        model["version"]
+            .as_str()
+            .filter(|text| super::validate::is_version(text))
+            .map(str::to_string)
+    };
+    next["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|model| {
+            let here = installed
+                .and_then(|manifest| manifest["models"].as_array())
+                .and_then(|models| models.iter().find(|item| item["name"] == model["name"]))
+                .and_then(version);
+            let there = version(model);
+            let older = here
+                .as_deref()
+                .zip(there.as_deref())
+                .is_some_and(|(here, there)| {
+                    super::validate::version_order(there, here) == Some(Ordering::Less)
+                });
+            serde_json::json!({
+                "model": model["name"],
+                "layer": model["layer"],
+                "installed": here,
+                "incoming": there,
+                "older": older,
+            })
+        })
+        .collect()
+}
+
 /// Complete snapshots replace only selected model metadata.
 pub fn model_package_operations(pkg: &Value, current: &[Value]) -> Result<Vec<Value>, String> {
     validate_model_package(pkg)?;
@@ -528,6 +565,17 @@ pub fn export_artifacts(
             "App '{app}' is file-based and must be moved using its apps/ folder"
         ));
     };
+    // A stored value that is not a version would be refused where it arrives.
+    let mut manifest = manifest.clone();
+    for model in manifest["models"].as_array_mut().into_iter().flatten() {
+        if let Some(model) = model.as_object_mut()
+            && model
+                .get("version")
+                .is_some_and(|version| !version.as_str().is_some_and(super::validate::is_version))
+        {
+            model.remove("version");
+        }
+    }
     if let Some(model) = model {
         let definition = manifest
             .get("models")
@@ -554,12 +602,15 @@ pub fn export_artifacts(
     }
     Ok(stored
         .iter()
-        .filter(|artifact| {
-            (artifact.get("kind").and_then(Value::as_str) == Some("app")
-                && artifact.get("name").and_then(Value::as_str) == Some(app))
-                || artifact.get("app").and_then(Value::as_str) == Some(app)
+        .filter_map(|artifact| {
+            if artifact.get("kind").and_then(Value::as_str) == Some("app")
+                && artifact.get("name").and_then(Value::as_str) == Some(app)
+            {
+                Some(manifest.clone())
+            } else {
+                (artifact.get("app").and_then(Value::as_str) == Some(app)).then(|| artifact.clone())
+            }
         })
-        .cloned()
         .collect())
 }
 

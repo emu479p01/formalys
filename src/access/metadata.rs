@@ -99,6 +99,13 @@ pub(super) fn runtime_metadata_for(
         (owner || eval.reports.contains(name))
             && can_open_app(report.app.as_deref().unwrap_or(""))
             && can_read(report_source(report))
+            // The PDF route reads the line tables under the same rule.
+            && report.line_sources.iter().flatten().all(|source| {
+                source
+                    .get("table")
+                    .and_then(Value::as_str)
+                    .is_some_and(can_read)
+            })
     };
     let can_function = |name: &str| {
         let Some(function) = registry.function(name) else {

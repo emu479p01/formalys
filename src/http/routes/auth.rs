@@ -1179,7 +1179,7 @@ async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
     let account_id = caller.account_id;
     let owner = caller.is_owner;
     let design_allowed = state.instance.environment == crate::access::Environment::Dev;
-    state
+    let (mut body, registry, locale) = state
         .db(move |db| {
             let tx = db
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1194,6 +1194,15 @@ async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
                 design_allowed,
             )
             .map_err(|_| ApiError::internal())?;
+            let registry = crate::data::live_registry(&db_state.instance.state_dir, &tx)
+                .map_err(|_| ApiError::internal())?;
+            let locale: String = tx
+                .query_row(
+                    "SELECT locale FROM FW_Account WHERE id=?1",
+                    [account_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| ApiError::internal())?;
             crate::access::record_audit(
                 &tx,
                 Some(account_id),
@@ -1204,9 +1213,12 @@ async fn metadata(State(state): State<AppState>, caller: Caller) -> ApiResult<Js
             )
             .map_err(|_| ApiError::internal())?;
             tx.commit().map_err(|_| ApiError::internal())?;
-            Ok(Json(body))
+            Ok((body, registry, locale))
         })
-        .await
+        .await?;
+    // After the transaction: translating needs no database.
+    crate::access::translate_metadata(&mut body, &registry, &locale);
+    Ok(Json(body))
 }
 
 async fn create_invite(

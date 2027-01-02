@@ -73,11 +73,16 @@ fn view_label(ctx: &ReadCtx<'_>, view: &ViewMeta) -> String {
         .unwrap_or_else(|| view.name.clone())
 }
 
-/// Output columns with the label of the source field translated when the view
-/// gives no label of its own.
+/// Output columns with the translation of the view's own column key, or, for a
+/// column without a label, of the source field.
 fn columns(ctx: &ReadCtx<'_>, view: &ViewMeta, compiled: &Compiled) -> Vec<OutputColumn> {
     let mut columns = compiled.columns.clone();
     for (column, meta) in columns.iter_mut().zip(&view.columns) {
+        let key = format!("view.{}.column.{}.label", view.name, column.name);
+        if let Some(label) = ctx.translate(&key, view.app.as_deref()) {
+            column.label = label;
+            continue;
+        }
         let reference = meta
             .get("expression")
             .filter(|_| meta.get("label").is_none())
@@ -271,6 +276,13 @@ pub fn chart(ctx: &ReadCtx<'_>, audit: &mut Audit, name: &str) -> Result<ChartMe
     if let Some(label) = ctx.translate(&format!("chart.{}.label", chart.name), chart.app.as_deref())
     {
         chart.label = Some(label);
+    }
+    for measure in &mut chart.measures {
+        let field = measure.get("field").and_then(Value::as_str).unwrap_or("");
+        let key = format!("chart.{}.measure.{field}.label", chart.name);
+        if let Some(label) = ctx.translate(&key, chart.app.as_deref()) {
+            measure["label"] = json!(label);
+        }
     }
     Ok(chart)
 }

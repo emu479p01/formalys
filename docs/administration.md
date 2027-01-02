@@ -12,6 +12,8 @@ Who may manage an instance, how to let someone change an app, how to give a prog
 - [View tokens](#view-tokens)
 - [Function tokens](#function-tokens)
 - [Disk space of deleted files](#disk-space-of-deleted-files)
+- [Application versions](#application-versions)
+- [Delete a staged version](#delete-a-staged-version)
 - [Remove an application](#remove-an-application)
 
 ## Primary owner and Master Admins
@@ -73,6 +75,18 @@ A function token lets another system run chosen functions without signing in. On
 ## Disk space of deleted files
 
 A file that no record or archived document uses is kept for 30 days, so that an earlier copy of the database can still use it. The server then deletes it. It does this shortly after it starts and once a day, and not while a backup or a restore runs. It also deletes files older than 30 days that the database does not know, for example after the server stopped in the middle of a removal. Files that the database saved before the last update still names are kept, also when an application is removed, so that a rollback which restores it finds them. Backups keep their own copies.
+
+## Application versions
+
+Whoever makes an application can give each of its models a version, such as `1.4.0` or `2.0.0-rc.1`, in the Designer. Packages carry it.
+
+- **Settings → Applications** shows the version of the application, which is the version of its base model, and the version of each customization on top.
+- **Importing a package** shows the installed version beside the one in the package. An older package needs an extra confirmation.
+- A model without a version shows **Not set**. Importing a package without a version over one that has a version clears it.
+
+## Delete a staged version
+
+The primary owner can delete a downloaded release in **Settings → Updates**: choose it under **Staged version** and select **Delete**. The running version, the previous one, the highest version that has run and the one that came with the image or kit stay. If there is no **Delete** button, replace the image or kit on the server with 1.13.0 or later once. An update from the browser does not replace it.
 
 ## Remove an application
 

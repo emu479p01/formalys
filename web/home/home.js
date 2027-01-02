@@ -9,6 +9,7 @@
 import { el, renderBanner, openModal, clearNode, actionBar } from '../core/dom.js';
 import { t } from '../core/i18n.js';
 import { api, ApiError } from '../core/api.js';
+import { renderPackageVersions, renderOlderVersionCheck, goesBackToOlderVersion } from '../designer/changeFlow.js';
 import { appMark, firstAccessibleFormInApp, canAccessDesigner } from '../core/nav.js';
 
 export function canCreateApplication(user, meta, env) {
@@ -26,6 +27,7 @@ function openImportPackageModal({ onImported, notify }) {
   const previewHost = el('div', { className: 'form-stack' });
   let previewData = null;
   let highRiskConfirmed = false;
+  let olderConfirmed = false;
   let closeModal = () => {};
 
   const setErr = (msg) => {
@@ -52,7 +54,8 @@ function openImportPackageModal({ onImported, notify }) {
       applyBtn.disabled = true;
       return;
     }
-    applyBtn.disabled = needsHighRiskCheck(previewData) && !highRiskConfirmed;
+    applyBtn.disabled = (needsHighRiskCheck(previewData) && !highRiskConfirmed)
+      || (goesBackToOlderVersion(previewData) && !olderConfirmed);
   };
 
   const applyBtn = el('button', {
@@ -65,6 +68,8 @@ function openImportPackageModal({ onImported, notify }) {
       if (!previewData?.previewId) return;
       const hasHighRisk = needsHighRiskCheck(previewData);
       if (hasHighRisk && !highRiskConfirmed) return;
+      const older = goesBackToOlderVersion(previewData);
+      if (older && !olderConfirmed) return;
       setErr('');
       applyBtn.disabled = true;
       try {
@@ -72,6 +77,7 @@ function openImportPackageModal({ onImported, notify }) {
           previewId: previewData.previewId,
           confirmation: true,
           confirmHighRisk: hasHighRisk && highRiskConfirmed,
+          ...(older ? { confirmOlderVersion: true } : {}),
         });
         closeModal('applied');
         notify('success', t('ui.home.importApplied'));
@@ -93,6 +99,7 @@ function openImportPackageModal({ onImported, notify }) {
       clearNode(previewHost);
       previewData = null;
       highRiskConfirmed = false;
+      olderConfirmed = false;
       applyBtn.disabled = true;
       const file = fileInput.files?.[0];
       if (!file) {
@@ -126,6 +133,9 @@ function openImportPackageModal({ onImported, notify }) {
             ]),
           );
         }
+
+        const versions = renderPackageVersions(result);
+        if (versions) previewHost.appendChild(versions);
 
         if (diff.length > 0) {
           previewHost.appendChild(
@@ -189,6 +199,13 @@ function openImportPackageModal({ onImported, notify }) {
               t('ui.designer.review.highRiskCheck'),
             ]),
           );
+        }
+
+        if (valid && goesBackToOlderVersion(result)) {
+          previewHost.appendChild(renderOlderVersionCheck(false, (checked) => {
+            olderConfirmed = checked;
+            syncApplyEnabled();
+          }));
         }
 
         syncApplyEnabled();
