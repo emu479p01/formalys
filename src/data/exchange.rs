@@ -718,6 +718,18 @@ pub fn finish_job(
     Ok(closed == 1)
 }
 
+/// Removes a running job that ends before it wrote anything, as if it never started.
+/// A job that something else ended stays.
+pub fn discard_job(db: &Connection, id: &str) -> Result<(), DataError> {
+    db.execute(
+        "DELETE FROM FW_DataJob WHERE jobId = ?1 AND status = 'running'",
+        [id],
+    )
+    .map_err(|_| DataError::Internal)?;
+    with_running(|set| set.remove(id));
+    Ok(())
+}
+
 /// Marks a job the caller has just claimed as running in this process.
 pub fn mark_running(id: &str) {
     with_running(|set| set.insert(id.to_string()));

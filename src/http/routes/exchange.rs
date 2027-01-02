@@ -921,7 +921,8 @@ async fn import_commit(
     let needs_update = upsert;
     let check_table = table.clone();
     let key_check = key_field.clone();
-    let (field_types, stamp) = with_engine(&state, caller.clone(), move |engine, conn| {
+    let actor = caller.email.clone();
+    let (field_types, job) = with_engine(&state, caller.clone(), move |engine, conn| {
         let meta = engine
             .registry
             .table(&check_table)
@@ -951,10 +952,14 @@ async fn import_commit(
             )?;
             return Err(DataError::Forbidden);
         }
-        let stamp = crate::meta::workspace_stamp(conn).map_err(|_| DataError::Internal)?;
-        Ok((meta.fields.clone(), stamp))
+        // The job starts with the mapping's table, so a change that removes the table
+        // ends it like any import, also while the file is still read.
+        let job = xch::start_job(conn, "table-import", &check_table, &actor)?;
+        Ok((meta.fields.clone(), job))
     })
     .await?;
+    let mut guard = JobGuard::new(&state, job.clone());
+    guard.unwritten = true;
     let parsed = parse_upload(std::mem::replace(
         &mut upload,
         Upload {
@@ -999,25 +1004,19 @@ async fn import_commit(
             "Import exceeds the row limit",
         ));
     }
-    let actor = caller.email.clone();
-    let job_table = table.clone();
     let state_dir = state.instance.state_dir.clone();
-    let job = state
+    state
         .db(move |db| {
             crate::auth::recheck::seam::run(&state_dir, "table_import", db);
-            // The mapping belongs to the table as it was when the file arrived.
-            if crate::meta::workspace_stamp(db)? != stamp {
-                return Err(ApiError::conflict(
-                    "stale_revision",
-                    "Workspace changed; upload the file again",
-                ));
-            }
-            xch::start_job(db, "table-import", &job_table, &actor).map_err(map_error)
+            Ok(())
         })
         .await?;
+    if let Some(ended) = ended_job(&state, &job).await? {
+        return Err(ended);
+    }
+    guard.unwritten = false;
     let mut progress = xch::Progress::start("rows");
     let mut failed: Vec<Value> = Vec::new();
-    let mut guard = JobGuard::new(&state, job.clone());
     for chunk in prepared.chunks(xch::IMPORT_CHUNK_ROWS) {
         let work: Vec<(usize, Result<Value, String>)> = chunk.to_vec();
         let next_row = chunk
@@ -1108,7 +1107,6 @@ async fn import_commit(
         }
         progress = after;
     }
-    guard.disarm();
     let summary = json!({
         "inserted": progress.inserted,
         "updated": progress.updated,
@@ -1124,6 +1122,8 @@ async fn import_commit(
                 .map_err(map_error)
         })
         .await?;
+    // The final state is recorded.
+    guard.disarm();
     if !closed {
         return Err(ended_job(&state, &job)
             .await?
@@ -1138,12 +1138,14 @@ async fn import_commit(
     })))
 }
 
-/// Ends its job as failed when the request that runs it ends first, for example when the
-/// client goes away. Finishing the job normally disarms it.
+/// Ends its job when the request that runs it ends first, for example when the client
+/// goes away or a step fails: as failed, or without a trace when nothing was written
+/// yet. Disarm it once the final state is stored.
 struct JobGuard {
     state: AppState,
     job: String,
     armed: bool,
+    unwritten: bool,
 }
 
 impl JobGuard {
@@ -1152,6 +1154,7 @@ impl JobGuard {
             state: state.clone(),
             job,
             armed: true,
+            unwritten: false,
         }
     }
 
@@ -1167,10 +1170,13 @@ impl Drop for JobGuard {
         }
         let state = self.state.clone();
         let job = std::mem::take(&mut self.job);
+        let end = if self.unwritten {
+            xch::discard_job
+        } else {
+            xch::interrupt_job
+        };
         tokio::spawn(async move {
-            let _ = state
-                .db(move |db| xch::interrupt_job(db, &job).map_err(map_error))
-                .await;
+            let _ = state.db(move |db| end(db, &job).map_err(map_error)).await;
         });
     }
 }
@@ -1603,6 +1609,7 @@ async fn entity_commit(
         })
         .await?;
     let job = preview_id.clone();
+    let mut guard = JobGuard::new(&state, job.clone());
     let jobs = jobs_dir_for(&input);
     let input_path = std::path::PathBuf::from(&input);
     let staged_text = tokio::task::spawn_blocking(move || std::fs::read(&input_path))
@@ -1742,7 +1749,6 @@ async fn entity_commit(
     let mut failures: Vec<(usize, String, String)> = Vec::new();
     let mut documents_ok = 0_usize;
     let mut progress = xch::Progress::start("documents");
-    let mut guard = JobGuard::new(&state, job.clone());
     for chunk in prepared.chunks(20) {
         let batch: Vec<_> = chunk.to_vec();
         let next_document = chunk
@@ -1810,7 +1816,6 @@ async fn entity_commit(
         }
         progress = after;
     }
-    guard.disarm();
     let _ = documents_ok;
     let error_file = if failures.is_empty() {
         None
@@ -1853,6 +1858,7 @@ async fn entity_commit(
         error_file.as_deref(),
     )
     .await?;
+    guard.disarm();
     if !closed {
         return Err(ended_job(&state, &job)
             .await?

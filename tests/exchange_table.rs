@@ -952,7 +952,7 @@ async fn a_table_import_ended_after_its_last_chunk_keeps_the_note() {
 }
 
 #[tokio::test]
-async fn a_table_import_does_not_start_when_the_workspace_changed_while_the_file_was_read() {
+async fn a_table_import_goes_on_after_a_publication_elsewhere_while_the_file_was_read() {
     let h = harness().await;
     formalys::auth::recheck::seam::set(&h.dir, |point, db| {
         if point == "table_import" {
@@ -961,7 +961,102 @@ async fn a_table_import_does_not_start_when_the_workspace_changed_while_the_file
         }
     });
     let (status, body) = commit_batch(&h.app, &batch_csv(3)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(batch_count(&h.dir), 3);
+}
+
+#[tokio::test]
+async fn a_table_import_ended_while_the_file_was_read_writes_nothing() {
+    let h = harness().await;
+    formalys::auth::recheck::seam::set(&h.dir, |point, db| {
+        if point == "table_import" {
+            let job: String = db
+                .query_row("SELECT jobId FROM FW_DataJob", [], |row| row.get(0))
+                .unwrap();
+            formalys::data::exchange::interrupt_job(db, &job).unwrap();
+        }
+    });
+    let (status, body) = commit_batch(&h.app, &batch_csv(3)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "stale_revision", "{body}");
     assert_eq!(batch_count(&h.dir), 0);
+}
+
+fn job_count(dir: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(dir.join("web.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM FW_DataJob", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_table_import_whose_file_cannot_be_read_leaves_no_job() {
+    let h = harness().await;
+    let (content_type, body) = multipart(&[("file", Some("a.xlsx"), b"not a workbook")]);
+    let (status, _, _) = raw(
+        &h.app,
+        "POST",
+        "/api/data/SALES_Customer/import/commit",
+        Some(owner()),
+        Some(content_type),
+        body,
+    )
+    .await;
+    assert!(!status.is_success());
+    for _ in 0..200 {
+        if job_count(&h.dir) == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the job stayed");
+}
+
+#[tokio::test]
+async fn a_table_import_that_cannot_be_closed_does_not_stay_running() {
+    let h = harness().await;
+    rusqlite::Connection::open(h.dir.join("web.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER test_no_close BEFORE UPDATE OF status ON FW_DataJob
+             WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+    let (status, body) = commit_batch(&h.app, &batch_csv(3)).await;
+    assert!(!status.is_success(), "{body}");
+    for _ in 0..200 {
+        if table_job(&h.dir).0 == "failed" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the job stayed {:?}", table_job(&h.dir));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_import_stops_when_its_table_is_created_again_as_it_was() {
+    let h = harness().await;
+    let (status, body) = change_between_chunks(
+        &h,
+        json!([{"op":"delete","kind":"table","name":"SALES_Customer"}, upsert(customer_table("Account"))]),
+    )
+    .await;
+    assert_stopped(&h, status, &body, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_import_goes_on_when_an_unused_lower_layer_is_removed() {
+    let h = harness().await;
+    let app = json!({"kind":"app","name":"sales","models":[{"name":"Base","layer":"SYS"},{"name":"Custom","layer":"CUS"}]});
+    let mut lower = customer_table("Account");
+    lower["model"] = json!("Base");
+    lower["layer"] = json!("SYS");
+    apply_operations(&h.app, json!([upsert(app), upsert(lower)])).await;
+    let (status, body) = change_between_chunks(
+        &h,
+        json!([{"op":"delete","kind":"table","name":"SALES_Customer","app":"sales","model":"Base"}]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(batch_count(&h.dir), 250);
 }

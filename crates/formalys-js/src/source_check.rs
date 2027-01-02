@@ -443,11 +443,12 @@ impl<'a> Iterator for Tokens<'a> {
             && previous.is_some_and(|name| {
                 name.kind == Kind::Word
                     && last[1].is_some_and(|(t, _)| {
-                        matches!(t.text, "{" | "}" | ";" | "static")
-                            // On a new line after a value, `in` and `instanceof` go on with it.
-                            || (name.newline
-                                && t.operand
-                                && !matches!(name.text, "in" | "instanceof"))
+                        // After a value, also one that a `}` closes, `in` and
+                        // `instanceof` go on with it.
+                        let operator = t.operand && matches!(name.text, "in" | "instanceof");
+                        matches!(t.text, "{" | ";" | "static")
+                            || (t.text == "}" && !operator)
+                            || (name.newline && t.operand && !operator)
                     })
             });
         let member = matches!(inside, Open::Class { .. })
