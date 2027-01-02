@@ -130,6 +130,18 @@ export function diffArtifactFields(draftArt, serverArt) {
   return diffs;
 }
 
+/**
+ * The stored artifact an operation is about: one name may be in two models of an app.
+ * What the operation does not say is accepted only when exactly one artifact fits.
+ */
+function serverArtifactFor(op, serverList) {
+  const named = serverList.filter((a) => a.kind === op.kind && a.name === op.name);
+  const app = op.artifact?.app ?? op.app;
+  const model = op.artifact?.model ?? op.model;
+  const fits = named.filter((a) => (!app || a.app === app) && (!model || a.model === model));
+  return fits.length === 1 ? fits[0] : null;
+}
+
 export function buildMergedArtifact(draftArt, serverArt, choices) {
   const base = JSON.parse(JSON.stringify(serverArt || {}));
   for (const [key, choice] of Object.entries(choices || {})) {
@@ -353,6 +365,8 @@ export async function openChangeReviewModal({
   let validationErr = null;
   let staleServerArtifacts = null;
   let mergeChoicesByOp = new Map(); // opIdx -> { [fieldKey]: 'mine' | 'server' }
+  let comparedByOp = new Map(); // opIdx -> { [fieldKey]: both values as compared }
+  let lapsedByOp = new Map(); // opIdx -> fields whose "keep mine" no longer holds
   let expiredError = false;
   // Why a new check of an expired or stale preview did not get an answer.
   let recheckError = null;
@@ -367,20 +381,32 @@ export async function openChangeReviewModal({
   const bodyHost = el('div', { className: 'form-stack', 'data-testid': 'change-review-modal' });
   const footerHost = el('div', { className: 'modal-footer-inline' });
 
+  // A choice holds while both values it was made on are unchanged.
   function initMergeChoices(snap) {
+    const [earlier, compared, lapsed] = [mergeChoicesByOp, comparedByOp, lapsedByOp];
     mergeChoicesByOp = new Map();
+    comparedByOp = new Map();
+    lapsedByOp = new Map();
     const serverList = snap?.artifacts || [];
     activeOperations.forEach((op, idx) => {
       if (op.op !== 'upsert') return;
-      const serverArt = serverList.find((a) => a.name === op.name && a.kind === op.kind);
+      const serverArt = serverArtifactFor(op, serverList);
       if (!serverArt) return;
       const diffs = diffArtifactFields(op.artifact, serverArt);
       const map = {};
+      const values = {};
+      const again = new Set();
       for (const d of diffs) {
+        values[d.key] = stableJson([d.mine, d.server]);
+        const mine = earlier.get(idx)?.[d.key] === 'mine';
+        const same = compared.get(idx)?.[d.key] === values[d.key];
         // Default to 'server' so another person's concurrent edit is NEVER overwritten by default (P12 #1)
-        map[d.key] = 'server';
+        map[d.key] = mine && same ? 'mine' : 'server';
+        if ((mine && !same) || (lapsed.get(idx)?.has(d.key) && same)) again.add(d.key);
       }
       mergeChoicesByOp.set(idx, map);
+      comparedByOp.set(idx, values);
+      lapsedByOp.set(idx, again);
     });
   }
 
@@ -533,7 +559,7 @@ export async function openChangeReviewModal({
     let hasMergeableDiffs = false;
 
     activeOperations.forEach((op, opIdx) => {
-      const serverArt = serverList.find((a) => a.name === op.name && a.kind === op.kind) || null;
+      const serverArt = serverArtifactFor(op, serverList);
       const draftText = op.op === 'delete'
         ? `${opLabel('delete')} ${kindLabel(op.kind, t)} ${op.name}`
         : JSON.stringify(op.artifact, null, 2);
@@ -568,6 +594,7 @@ export async function openChangeReviewModal({
                       text: t('ui.designer.review.keepMine'),
                       onClick: () => {
                         choices[d.key] = 'mine';
+                        lapsedByOp.get(opIdx)?.delete(d.key);
                         mergeChoicesByOp.set(opIdx, choices);
                         renderBody();
                       },
@@ -580,6 +607,7 @@ export async function openChangeReviewModal({
                       text: t('ui.designer.review.keepServer'),
                       onClick: () => {
                         choices[d.key] = 'server';
+                        lapsedByOp.get(opIdx)?.delete(d.key);
                         mergeChoicesByOp.set(opIdx, choices);
                         renderBody();
                       },
@@ -588,7 +616,16 @@ export async function openChangeReviewModal({
                       el('td', { className: 'mono', text: d.key }),
                       el('td', { className: 'mono', text: summarizeVal(d.mine) }),
                       el('td', { className: 'mono', text: summarizeVal(d.server) }),
-                      el('td', null, el('div', { className: 'row-actions' }, [mineBtn, serverBtn])),
+                      el('td', null, [
+                        el('div', { className: 'row-actions' }, [mineBtn, serverBtn]),
+                        lapsedByOp.get(opIdx)?.has(d.key)
+                          ? el('span', {
+                              className: 'badge badge-warning',
+                              'data-testid': `stale-choose-again-${d.key}`,
+                              text: t('ui.designer.review.chooseAgain'),
+                            })
+                          : null,
+                      ]),
                     ]);
                   })),
                 ]),
@@ -647,7 +684,7 @@ export async function openChangeReviewModal({
             onClick: () => {
               const mergedOps = activeOperations.map((op, idx) => {
                 if (op.op !== 'upsert') return op;
-                const serverArt = serverList.find((a) => a.name === op.name && a.kind === op.kind);
+                const serverArt = serverArtifactFor(op, serverList);
                 if (!serverArt) return op;
                 const choices = mergeChoicesByOp.get(idx) || {};
                 return {

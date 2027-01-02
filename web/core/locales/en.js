@@ -900,6 +900,7 @@ export const EN_MESSAGES = {
   'ui.designer.access.crossAppWarning': 'Heads up: this access definition references items outside this application ({targets}).',
 
   // Review & Stale conflict merge (P12 #1 & #9)
+  'ui.designer.review.chooseAgain': 'Changed again. Choose again.',
   'ui.designer.review.title': 'Review changes',
   'ui.designer.review.validBanner': 'All checks passed. Nothing changes until you confirm.',
   'ui.designer.review.invalidBanner': 'Please fix the issues below before saving.',

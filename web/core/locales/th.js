@@ -900,6 +900,7 @@ export const TH_MESSAGES = {
   'ui.designer.access.crossAppWarning': 'คำเตือน: การกำหนดสิทธิ์นี้อ้างอิงรายการนอกแอปพลิเคชันนี้ ({targets})',
 
   // การตรวจสอบและจัดการรุ่นแก้ไขขัดแย้ง
+  'ui.designer.review.chooseAgain': 'มีการเปลี่ยนแปลงอีกครั้ง กรุณาเลือกใหม่',
   'ui.designer.review.title': 'ตรวจสอบการเปลี่ยนแปลง',
   'ui.designer.review.validBanner': 'ผ่านการตรวจสอบทั้งหมดแล้ว ยังไม่มีผลจนกว่าคุณจะยืนยัน',
   'ui.designer.review.invalidBanner': 'กรุณาแก้ไขข้อผิดพลาดด้านล่างก่อนบันทึก',

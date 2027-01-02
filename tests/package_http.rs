@@ -1452,3 +1452,126 @@ async fn a_version_stored_before_versions_were_checked_still_loads() {
         assert_eq!(app["models"][0]["version"], Value::Null, "{stored}");
     }
 }
+
+/// `sales` with a second model, and a version stored on `Core` as 1.12.1 allowed.
+async fn sales_with_a_stored_note(h: &Harness) {
+    seed_sales(h).await;
+    let mut app = sales_app();
+    app["models"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"Extra","layer":"DEV"}));
+    let (status, body) = put_app(h, app).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    exec(
+        &h.dir,
+        "UPDATE FW_Artifact SET json = json_set(json, '$.models[0].version', '2026 spring') WHERE kind='app' AND name='sales';",
+    );
+    let (status, body) = send(&h.app, "POST", "/api/designer/reload", Some(owner()), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+fn stored_note(h: &Harness) -> i64 {
+    count(
+        &h.dir,
+        "SELECT count(*) FROM FW_Artifact WHERE kind='app' AND name='sales' AND json LIKE '%2026 spring%'",
+    )
+}
+
+async fn check_app(h: &Harness, app: Value) -> (StatusCode, Value) {
+    let snapshot = send(&h.app, "GET", "/api/designer/snapshot", Some(owner()), None)
+        .await
+        .1;
+    send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(json!({
+            "version": 1,
+            "baseRevision": snapshot["revision"],
+            "source": "designer",
+            "operations": [{"op":"upsert","kind":"app","name":"sales","artifact":app}]
+        })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_stored_version_that_is_not_one_does_not_block_other_changes() {
+    let h = harness("DEV");
+    sales_with_a_stored_note(&h).await;
+    let stored = |label: &str, version: &str| {
+        json!({"kind":"app","name":"sales","label":label,"icon":"chart","models":[
+            {"name":"Core","layer":"CUS","version":version},
+            {"name":"Extra","layer":"DEV","version":"1.0.0"}
+        ]})
+    };
+
+    // Another edit of the app leaves it as it is; editing it is checked.
+    let (status, body) = put_app(&h, stored("By artifact", "2026 spring")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = check_app(&h, stored("By change set", "2026 spring")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = confirm(&h, &body, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(stored_note(&h), 1);
+    for (status, body) in [
+        put_app(&h, stored("Sales", "2026 summer")).await,
+        check_app(&h, stored("Sales", "2026 summer")).await,
+    ] {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["diagnostics"][0]["code"], "invalid_version", "{body}");
+    }
+
+    // A package for another model of the app.
+    let source = harness("DEV");
+    let (status, body) = put_app(
+        &source,
+        json!({"kind":"app","name":"sales","icon":"chart","models":[{"name":"Extra","layer":"DEV","version":"1.1.0"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, package, _) = send_raw(
+        &source.app,
+        "POST",
+        "/api/designer/packages/models/sales/export",
+        Some(owner()),
+        Some("application/json"),
+        json!({"mode":"promotion","models":["Extra"]})
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, preview) = preview_bytes(&h, owner(), package).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let (status, body) = confirm(&h, &preview, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(stored_note(&h), 1);
+}
+
+#[tokio::test]
+async fn a_stored_version_that_is_not_one_is_not_exported_and_not_accepted_back() {
+    let h = harness("DEV");
+    sales_with_a_stored_note(&h).await;
+    for scope in ["app", "model", "models"] {
+        let package = export_scope(&h, scope).await;
+        assert!(
+            !String::from_utf8_lossy(&package).contains("2026 spring"),
+            "{scope}"
+        );
+        let (status, preview) = preview_bytes(&h, owner(), package).await;
+        assert_eq!(status, StatusCode::OK, "{scope} {preview}");
+    }
+    // A package that brings it is checked, although it equals what is stored.
+    let mut package: Value = serde_json::from_slice(&export_app(&h).await).unwrap();
+    for artifact in package["artifacts"].as_array_mut().unwrap() {
+        if artifact["kind"] == "app" {
+            artifact["models"][0]["version"] = json!("2026 spring");
+        }
+    }
+    let (status, body) = preview_bytes(&h, owner(), repack(package)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("MAJOR.MINOR.PATCH"), "{body}");
+}
