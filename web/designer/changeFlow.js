@@ -309,6 +309,8 @@ export async function openChangeReviewModal({
   let expiredError = false;
   // Why a new check of an expired or stale preview did not get an answer.
   let recheckError = null;
+  // The server answered stale and there is no comparison to show yet.
+  let staleUnread = false;
   let highRiskConfirmed = false;
   let busy = false;
   // From the confirm button until the saved item is loaded.
@@ -333,6 +335,28 @@ export async function openChangeReviewModal({
       }
       mergeChoicesByOp.set(idx, map);
     });
+  }
+
+  // Reads the present workspace to compare the draft with.
+  async function readStaleComparison() {
+    const snap = await store.snapshot();
+    staleServerArtifacts = snap;
+    staleUnread = false;
+    initMergeChoices(snap);
+  }
+
+  async function retryStaleComparison() {
+    busy = true;
+    recheckError = null;
+    renderBody();
+    try {
+      await readStaleComparison();
+    } catch (err) {
+      recheckError = err;
+    } finally {
+      busy = false;
+      renderBody();
+    }
   }
 
   async function runValidate(overrideRevision = null, overrideOperations = null) {
@@ -370,11 +394,13 @@ export async function openChangeReviewModal({
       if (isStaleRevisionError(err)) {
         validationErr = err;
         try {
-          staleServerArtifacts = await store.snapshot();
-        } catch {
-          staleServerArtifacts = { revision: '', artifacts: [] };
+          await readStaleComparison();
+        } catch (readErr) {
+          // The earlier comparison stays, with its choices; else reading can be tried again.
+          if (before) ({ expiredError, staleServerArtifacts, currentBaseRevision, activeOperations } = before);
+          else staleUnread = true;
+          recheckError = readErr;
         }
-        initMergeChoices(staleServerArtifacts);
       } else if (err instanceof ApiError && err.status === 422 && err.payload) {
         const norm = normalizePreviewResponse(err.payload, t('ui.designer.review.unexpectedResponse'));
         if (norm.ok) {
@@ -398,6 +424,7 @@ export async function openChangeReviewModal({
     if (!preview?.previewId || busy) return;
     busy = true;
     saving = true;
+    recheckError = null;
     validationErr = null;
     expiredError = false;
     renderBody();
@@ -426,11 +453,11 @@ export async function openChangeReviewModal({
       } else if (isStaleRevisionError(err)) {
         validationErr = err;
         try {
-          staleServerArtifacts = await store.snapshot();
-        } catch {
-          staleServerArtifacts = { revision: '', artifacts: [] };
+          await readStaleComparison();
+        } catch (readErr) {
+          staleUnread = true;
+          recheckError = readErr;
         }
-        initMergeChoices(staleServerArtifacts);
       } else {
         validationErr = err;
       }
@@ -621,6 +648,34 @@ export async function openChangeReviewModal({
 
     if (staleServerArtifacts) {
       renderStaleComparison();
+      return;
+    }
+
+    if (staleUnread) {
+      bodyHost.appendChild(
+        renderBanner({
+          type: 'warning',
+          text: `${t('ui.designer.review.staleTitle')}: ${t('ui.designer.review.staleDesc')}`,
+        }),
+      );
+      if (recheckError) bodyHost.appendChild(recheckBanner());
+      footerHost.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'btn',
+          text: t('ui.designer.review.keepEditing'),
+          onClick: () => closeModal('cancel'),
+        }),
+      );
+      footerHost.appendChild(
+        el('button', {
+          type: 'button',
+          className: 'btn btn-primary',
+          'data-testid': 'btn-stale-retry',
+          text: t('ui.designer.review.revalidateBtn'),
+          onClick: () => void retryStaleComparison(),
+        }),
+      );
       return;
     }
 
