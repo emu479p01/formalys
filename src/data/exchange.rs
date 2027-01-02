@@ -697,28 +697,25 @@ pub fn start_job(
     Ok(id)
 }
 
-/// Ends a job. The job leaves the running set whatever the outcome.
+/// Ends a running job. False when something else ended it first; what is stored then
+/// stays. The job leaves the running set whatever the outcome.
 pub fn finish_job(
     db: &Connection,
     id: &str,
     status: &str,
     summary: Option<&Value>,
     error: Option<&str>,
-) -> Result<(), DataError> {
+) -> Result<bool, DataError> {
     let now = super::files::now_secs();
-    db.execute(
-        "UPDATE FW_DataJob SET status = ?2, summaryJson = ?3, error = ?4, modifiedAt = ?5 WHERE jobId = ?1",
-        params![
-            id,
-            status,
-            summary.map(Value::to_string),
-            error,
-            now
-        ],
-    )
-    .map_err(|_| DataError::Internal)?;
+    let closed = db
+        .execute(
+            "UPDATE FW_DataJob SET status = ?2, summaryJson = ?3, error = ?4, modifiedAt = ?5
+         WHERE jobId = ?1 AND status = 'running'",
+            params![id, status, summary.map(Value::to_string), error, now],
+        )
+        .map_err(|_| DataError::Internal)?;
     with_running(|set| set.remove(id));
-    Ok(())
+    Ok(closed == 1)
 }
 
 /// Marks a job the caller has just claimed as running in this process.
@@ -827,11 +824,12 @@ pub fn interrupt_job(db: &Connection, id: &str) -> Result<(), DataError> {
         .optional()
         .map_err(|_| DataError::Internal)?;
     let Some(summary) = row else {
+        with_running(|set| set.remove(id));
         return Ok(());
     };
     let summary = summary.and_then(|text| serde_json::from_str::<Value>(&text).ok());
     let message = interrupted_message(summary.as_ref());
-    finish_job(db, id, "failed", summary.as_ref(), Some(&message))
+    finish_job(db, id, "failed", summary.as_ref(), Some(&message)).map(|_| ())
 }
 
 /// Jobs left running by a previous process become failed, with their saved progress.
