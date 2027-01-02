@@ -1244,8 +1244,19 @@ def delete_refusal(st, current, version, bundled):
     return None
 
 
+def own_directory(path):
+    """A directory of this user, and not a link to one."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+
+
 def remove_leftovers(base, prefixes):
     """Remove directories that an interrupted operation left behind."""
+    if not own_directory(base):
+        return
     try:
         names = os.listdir(base)
     except OSError:
@@ -1264,6 +1275,8 @@ def delete_release(st, current, version):
     remove_leftovers(st.releases, DELETED_PREFIX)
     # Renamed first: the version is then wholly there or wholly gone.
     trash = os.path.join(st.releases, DELETED_PREFIX + os.urandom(8).hex())
+    if not own_directory(st.releases):
+        raise ReleaseError("the releases directory is not a plain directory of this user", "storage")
     os.rename(st.release_dir(version), trash)
     fsync_dir(st.releases)
     maybe_test_crash(st, "delete-renamed")
@@ -4212,7 +4225,14 @@ def run_stage_job(sup, conn, req, upload_bytes=None):
             conn.commit()
             if req["args"]["if_current"] != frm:
                 raise ProtocolError("stale_selection")
-            delete_release(st, current, target)
+            # A revoke waits from this check until the release is gone. The control
+            # lock is taken first, as in a restore; a revoke takes only this one.
+            grant_fd = acquire_grant_lock(st)
+            try:
+                require_grant(st, conn, req["id"], req["actor"]["account_id"])
+                delete_release(st, current, target)
+            finally:
+                os.close(grant_fd)
         else:
             update_job(conn, req["id"], state="running", phase="verifying", at=utc_now())
             conn.commit()
