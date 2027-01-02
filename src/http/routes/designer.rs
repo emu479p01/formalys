@@ -2116,7 +2116,9 @@ async fn upsert_artifact(
         }
         require_design(&db_state, db, &caller, &artifact_app(&artifact), false)?;
         audit_once(db, &caller, checks, "metadata.upsert");
-        let diagnostics = validate_artifact(&artifact);
+        let stored = store(&db_state).load(db)?;
+        let mut diagnostics = validate_artifact(&artifact);
+        meta::forgive_stored_versions(&mut diagnostics, &artifact, &stored);
         if !diagnostics.is_empty() {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -2127,7 +2129,6 @@ async fn upsert_artifact(
             )
                 .into_response());
         }
-        let stored = store(&db_state).load(db)?;
         assert_name_conflicts(
             &db_state,
             db,

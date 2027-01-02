@@ -565,6 +565,17 @@ pub fn export_artifacts(
             "App '{app}' is file-based and must be moved using its apps/ folder"
         ));
     };
+    // A stored value that is not a version would be refused where it arrives.
+    let mut manifest = manifest.clone();
+    for model in manifest["models"].as_array_mut().into_iter().flatten() {
+        if let Some(model) = model.as_object_mut()
+            && model
+                .get("version")
+                .is_some_and(|version| !version.as_str().is_some_and(super::validate::is_version))
+        {
+            model.remove("version");
+        }
+    }
     if let Some(model) = model {
         let definition = manifest
             .get("models")
@@ -591,12 +602,15 @@ pub fn export_artifacts(
     }
     Ok(stored
         .iter()
-        .filter(|artifact| {
-            (artifact.get("kind").and_then(Value::as_str) == Some("app")
-                && artifact.get("name").and_then(Value::as_str) == Some(app))
-                || artifact.get("app").and_then(Value::as_str) == Some(app)
+        .filter_map(|artifact| {
+            if artifact.get("kind").and_then(Value::as_str) == Some("app")
+                && artifact.get("name").and_then(Value::as_str) == Some(app)
+            {
+                Some(manifest.clone())
+            } else {
+                (artifact.get("app").and_then(Value::as_str) == Some(app)).then(|| artifact.clone())
+            }
         })
-        .cloned()
         .collect())
 }
 

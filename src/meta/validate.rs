@@ -120,6 +120,37 @@ pub(crate) fn version_diagnostics(manifest: &Value) -> Vec<SchemaDiagnostic> {
         .collect()
 }
 
+/// Drops what `diagnostics` says of a version that is as it was stored: it was
+/// accepted before versions were checked, and counts as none.
+pub fn forgive_stored_versions(
+    diagnostics: &mut Vec<SchemaDiagnostic>,
+    manifest: &Value,
+    stored: &[Value],
+) {
+    let Some(before) = stored
+        .iter()
+        .find(|item| kind_of(item) == "app" && name_of(item) == name_of(manifest))
+        .and_then(|item| item["models"].as_array())
+    else {
+        return;
+    };
+    diagnostics.retain(|item| {
+        item.code != INVALID_VERSION
+            || !manifest["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .any(|(index, model)| {
+                    item.path == format!("/models/{index}/version")
+                        && before.iter().any(|old| {
+                            old["name"] == model["name"]
+                                && old.get("version") == model.get("version")
+                        })
+                })
+    });
+}
+
 pub(crate) const INVALID_VERSION: &str = "invalid_version";
 
 fn kind_of(artifact: &Value) -> &str {

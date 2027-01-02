@@ -764,7 +764,8 @@ export function buildModelManifestUpdate(appArtifact, modelName, body) {
       updated.license = { ...(updated.license || {}), vendor: body.license.vendor };
     }
     // Not given: kept. Empty: removed.
-    if (body.version !== undefined) {
+    // Shown as text: a stored value that was not edited stays as it is.
+    if (body.version !== undefined && body.version !== String(updated.version ?? '').trim()) {
       if (body.version) updated.version = body.version;
       else delete updated.version;
     }

@@ -1,7 +1,7 @@
 //! One change pipeline: snapshot, baseRevision, validate, diff, confirm, apply.
 use super::schema::{explain_change_set, validate_artifact, validate_change_set};
 use super::types::*;
-use super::validate::preview_registry;
+use super::validate::{INVALID_VERSION, forgive_stored_versions, preview_registry};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -217,16 +217,22 @@ fn without_delete_placement(change_set: &Value) -> Value {
 }
 
 /// The same checks, with the schema errors narrowed to what a model can correct.
+/// Without the stored metadata it cannot judge a version: the preview told that.
 pub(crate) fn explain_change_set_operations(change_set: &Value) -> Vec<SchemaDiagnostic> {
     let diagnostics = explain_change_set(&without_delete_placement(change_set));
     if diagnostics.is_empty() {
-        validate_change_set_operations(change_set)
+        let mut diagnostics = validate_change_set_operations(change_set, &[]);
+        diagnostics.retain(|item| item.code != INVALID_VERSION);
+        diagnostics
     } else {
         diagnostics
     }
 }
 
-pub(crate) fn validate_change_set_operations(change_set: &Value) -> Vec<SchemaDiagnostic> {
+pub(crate) fn validate_change_set_operations(
+    change_set: &Value,
+    stored: &[Value],
+) -> Vec<SchemaDiagnostic> {
     let mut diagnostics = validate_change_set(&without_delete_placement(change_set));
     if let Ok(parsed) = serde_json::from_value::<ChangeSet>(change_set.clone()) {
         for operation in &parsed.operations {
@@ -236,7 +242,7 @@ pub(crate) fn validate_change_set_operations(change_set: &Value) -> Vec<SchemaDi
                 artifact,
             } = operation
             {
-                diagnostics.extend(upsert_diagnostics(kind, name, artifact));
+                diagnostics.extend(upsert_diagnostics(kind, name, artifact, stored));
             }
         }
     } else if diagnostics.is_empty() {
@@ -249,8 +255,14 @@ pub(crate) fn validate_change_set_operations(change_set: &Value) -> Vec<SchemaDi
     diagnostics
 }
 
-fn upsert_diagnostics(kind: &str, name: &str, artifact: &Value) -> Vec<SchemaDiagnostic> {
+fn upsert_diagnostics(
+    kind: &str,
+    name: &str,
+    artifact: &Value,
+    stored: &[Value],
+) -> Vec<SchemaDiagnostic> {
     let mut diagnostics = validate_artifact(artifact);
+    forgive_stored_versions(&mut diagnostics, artifact, stored);
     if artifact.get("kind").and_then(Value::as_str) != Some(kind)
         || artifact.get("name").and_then(Value::as_str) != Some(name)
     {
@@ -426,7 +438,7 @@ pub fn preview_change_set_scoped(
                 artifact,
             } => {
                 let before_len = diagnostics.len();
-                diagnostics.extend(upsert_diagnostics(kind, name, artifact));
+                diagnostics.extend(upsert_diagnostics(kind, name, artifact, &current));
                 if !allow_scripts && is_executable_kind(kind) {
                     diagnostics.push(SchemaDiagnostic {
                         path: format!("/operations/{name}"),
