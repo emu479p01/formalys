@@ -387,6 +387,135 @@ async fn corrupt_and_unsafe_packages_are_refused_with_422() {
     assert!(body.to_string().contains("Schema mismatch"), "{body}");
 }
 
+async fn apply_operations(h: &Harness, operations: Value) {
+    let (_, snapshot) = send(
+        &h.app,
+        "GET",
+        "/api/designer/snapshot",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    let (status, checked) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(json!({"version": 1, "baseRevision": snapshot["revision"], "source": "designer", "operations": operations})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    let (status, applied) = send(
+        &h.app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(owner()),
+        Some(json!({"previewId": checked["previewId"], "confirmation": true, "confirmHighRisk": true})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+}
+
+/// Previews data for `other`, changes the app as told, and confirms the old preview.
+async fn confirm_after(changes: &[Value]) -> (StatusCode, Value, i64) {
+    let h = harness().await;
+    let (status, _, bytes) = raw(
+        &h.app,
+        "GET",
+        "/api/system/app-data/other/export",
+        Some(owner()),
+        None,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (content_type, body) = multipart(&[("file", Some("other.emuappdata"), &bytes)]);
+    let (status, _, out) = raw(
+        &h.app,
+        "POST",
+        "/api/system/app-data/other/import/preview",
+        Some(owner()),
+        Some(content_type),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let preview_id = serde_json::from_slice::<Value>(&out).unwrap()["previewId"].clone();
+    for operations in changes {
+        apply_operations(&h, operations.clone()).await;
+    }
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data/OTHER_Ref",
+        Some(owner()),
+        Some(json!({"note": "new"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/system/app-data/other/import/replace",
+        Some(owner()),
+        Some(json!({"previewId": preview_id, "confirmation": "other"})),
+        None,
+    )
+    .await;
+    let (_, rows) = send(
+        &h.app,
+        "GET",
+        "/api/data/OTHER_Ref",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    let total = rows["total"].as_i64().unwrap_or_else(|| {
+        rows["items"]
+            .as_array()
+            .map_or(-1, |items| items.len() as i64)
+    });
+    (status, body, total)
+}
+
+fn remove_other() -> Vec<Value> {
+    vec![
+        json!({"op":"delete","kind":"table","name":"OTHER_Ref"}),
+        json!({"op":"delete","kind":"app","name":"other"}),
+    ]
+}
+
+fn create_other() -> Vec<Value> {
+    [
+        json!({"kind":"app","name":"other","dependsOn":["sales"],"models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"OTHER_Ref","app":"other","model":"Custom","layer":"CUS","fields":[{"name":"order","type":"reference","reference":{"table":"SALES_Order","onDelete":"restrict"}},{"name":"note","type":"string"}]}),
+    ]
+    .into_iter()
+    .map(|artifact| json!({"op":"upsert","kind":artifact["kind"],"name":artifact["name"],"artifact":artifact}))
+    .collect()
+}
+
+#[tokio::test]
+async fn a_preview_ends_when_its_app_is_deleted_and_created_again() {
+    let (status, body, rows) = confirm_after(&[json!(remove_other()), json!(create_other())]).await;
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert_eq!(body["code"], "gone", "{body}");
+    assert_eq!(rows, 1);
+}
+
+#[tokio::test]
+async fn a_preview_ends_when_its_app_is_replaced_in_one_change() {
+    let both: Vec<Value> = remove_other().into_iter().chain(create_other()).collect();
+    let (status, body, rows) = confirm_after(&[json!(both)]).await;
+    assert_eq!(status, StatusCode::GONE, "{body} rows={rows}");
+    assert_eq!(rows, 1);
+}
+
 #[tokio::test]
 async fn delete_needs_typed_confirmation_and_respects_other_apps() {
     let h = harness().await;

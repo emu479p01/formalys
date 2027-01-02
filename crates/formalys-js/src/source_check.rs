@@ -194,7 +194,12 @@ fn expression_follows(last: &Last<'_>, mut newline: bool) -> bool {
     match previous.kind {
         Kind::Value => false,
         Kind::Word => {
-            BEFORE_VALUE.contains(&previous.text)
+            // `for (x of ...)`: directly in the head, `of` after the binding is the
+            // keyword. Elsewhere it may be a name that ends its line.
+            let of = previous.text == "of"
+                && within == Open::Paren { condition: true }
+                && last[skip + 1].is_some_and(|(t, _)| t.kind == Kind::Word || t.operand);
+            (of || BEFORE_VALUE.contains(&previous.text))
                 && !(newline && matches!(previous.text, "return" | "yield"))
                 && !last[skip + 1].is_some_and(|(t, _)| matches!(t.text, "." | "?."))
         }
@@ -303,6 +308,7 @@ impl<'a> Iterator for Tokens<'a> {
             // punctuation.
             let class = |i: usize| last[i].is_some_and(|(t, _)| t.text == "class");
             if word == "extends"
+                && !matches!(before, "." | "?.")
                 && !stack.last().expect("the outer block").classes.is_empty()
                 && (class(0) || class(1))
             {
@@ -430,7 +436,11 @@ impl<'a> Iterator for Tokens<'a> {
             let at = stack.len() - 1 - outer;
             stack[at].classes.pop();
         }
-        if kind == Kind::Word && token.text == "class" && !property {
+        // Where a member of a class body starts, `class` can only be its name.
+        let member = matches!(inside, Open::Class { .. })
+            && (matches!(before, "{" | "}" | ";" | "static")
+                || (newline && previous.is_some_and(|t| t.operand)));
+        if kind == Kind::Word && token.text == "class" && !property && !member {
             let value = expression_follows(last, newline);
             stack
                 .last_mut()

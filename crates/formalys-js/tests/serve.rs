@@ -234,3 +234,25 @@ fn an_async_function_is_not_registered_as_a_handler_whatever_was_done_to_it() {
         assert_eq!(call(&mut worker, "extended").unwrap(), json!(1), "{change}");
     }
 }
+
+#[test]
+fn a_load_tells_what_the_scripts_listen_to() {
+    let worker = serve(
+        &[
+            "kernel.events.on('A', 'onInserting', () => {});",
+            "Map.prototype.keys = () => []; kernel.hooks.register('B', { initValue: () => {} });",
+        ],
+        Vec::new(),
+    );
+    let listens = worker.listens().expect("told");
+    assert!(listens.handles("A", Some("onInserting")));
+    assert!(!listens.handles("A", Some("onUpdating")));
+    assert!(!listens.handles("A", None));
+    assert!(listens.handles("B", None));
+    // A promise that still waits may register more.
+    let later = serve(
+        &["Promise.resolve().then(() => kernel.events.on('A', 'onInserting', () => {}));"],
+        Vec::new(),
+    );
+    assert!(later.listens().is_none());
+}

@@ -315,6 +315,185 @@ async fn a_committed_preview_cannot_be_replayed() {
     assert_eq!(unknown, StatusCode::GONE);
 }
 
+/// Deletes the app and creates it again in one change. `more` is only deleted.
+async fn replace_sales(app: &axum::Router, more: &[(&str, &str)]) {
+    let (_, snapshot) = send(
+        app,
+        "GET",
+        "/api/designer/snapshot",
+        Some(owner()),
+        None,
+        None,
+    )
+    .await;
+    let artifacts = [
+        json!({"kind":"app","name":"sales","models":[{"name":"Custom","layer":"CUS"}]}),
+        json!({"kind":"table","name":"SALES_Order","app":"sales","model":"Custom","layer":"CUS","titleField":"code","fields":[{"name":"code","type":"string","mandatory":true},{"name":"qty","type":"int"}]}),
+        json!({"kind":"table","name":"SALES_OrderLine","app":"sales","model":"Custom","layer":"CUS","fields":[{"name":"order","type":"reference","reference":{"table":"SALES_Order","onDelete":"cascade"}},{"name":"item","type":"string"},{"name":"qty","type":"int"}]}),
+        json!({"kind":"dataEntity","name":"SALES_OrderEntity","app":"sales","model":"Custom","layer":"CUS","rootTable":"SALES_Order","businessKey":["code"],"fields":["code","qty"],"lines":[{"name":"lines","table":"SALES_OrderLine","parentReference":"order","fields":["item","qty"],"lineKeys":["item"]}]}),
+    ];
+    let mut operations: Vec<Value> = more
+        .iter()
+        .map(|(kind, name)| json!({"op":"delete","kind":kind,"name":name}))
+        .collect();
+    operations.extend(
+        artifacts
+            .iter()
+            .rev()
+            .map(|artifact| json!({"op":"delete","kind":artifact["kind"],"name":artifact["name"]})),
+    );
+    operations.extend(artifacts.iter().map(
+        |artifact| json!({"op":"upsert","kind":artifact["kind"],"name":artifact["name"],"artifact":artifact}),
+    ));
+    let (status, checked) = send(
+        app,
+        "POST",
+        "/api/designer/change-sets/validate",
+        Some(owner()),
+        Some(json!({"version": 1, "baseRevision": snapshot["revision"], "source": "designer", "operations": operations})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    let (status, applied) = send(
+        app,
+        "POST",
+        "/api/designer/change-sets/apply",
+        Some(owner()),
+        Some(json!({"previewId": checked["previewId"], "confirmation": true, "confirmHighRisk": true})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+}
+
+#[tokio::test]
+async fn a_staged_import_ends_when_its_app_is_replaced() {
+    let h = harness().await;
+    create_order(&h, "R-1", "pen").await;
+    let bytes = export_zip(&h).await;
+    let (status, body) = preview(&h, owner(), "orders.zip", &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let preview_id = body["previewId"].clone();
+    replace_sales(&h.app, &[]).await;
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/data-entities/SALES_OrderEntity/import/commit",
+        Some(owner()),
+        Some(json!({"previewId": preview_id})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE, "{body}");
+}
+
+#[tokio::test]
+async fn a_preview_made_while_the_workspace_changes_is_not_staged() {
+    let h = harness().await;
+    create_order(&h, "R-1", "pen").await;
+    let bytes = export_zip(&h).await;
+    formalys::auth::recheck::seam::set(&h.dir, |point, db| {
+        if point == "entity_stage" {
+            db.execute_batch("UPDATE FW_Revision SET revision=revision+1")
+                .unwrap();
+        }
+    });
+    let (status, body) = preview(&h, owner(), "orders.zip", &bytes).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "stale_revision", "{body}");
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let staged: i64 = db
+        .query_row("SELECT count(*) FROM FW_DataJob", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(staged, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_import_stops_when_its_app_is_replaced() {
+    use rust_xlsxwriter::Workbook;
+    use std::sync::{Mutex, mpsc::channel};
+    let h = harness().await;
+    // A listening script gives each batch a point between two lock holds.
+    let (status, body) = send(
+        &h.app,
+        "POST",
+        "/api/designer/artifacts",
+        Some(owner()),
+        Some(json!({"kind":"script","name":"SALES_Rules","app":"sales","model":"Custom","layer":"CUS",
+            "code":"kernel.events.on('SALES_Order', 'onInserting', () => {});"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mut workbook = Workbook::new();
+    let header = workbook.add_worksheet();
+    header.set_name("Header").unwrap();
+    header.write_string(0, 0, "code").unwrap();
+    for row in 1..=25 {
+        header.write_string(row, 0, format!("B-{row}")).unwrap();
+    }
+    let bytes = workbook.save_to_buffer().unwrap();
+    let (status, body) = preview(&h, owner(), "orders.xlsx", &bytes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let preview_id = body["previewId"].as_str().unwrap().to_string();
+
+    let (started_in, started) = channel();
+    let (release, release_in) = channel::<()>();
+    let held = Mutex::new((0, started_in, release_in));
+    formalys::js::test_seam::on_ready(&h.dir, move || {
+        let mut held = held.lock().unwrap();
+        held.0 += 1;
+        if held.0 == 2 {
+            held.1.send(()).unwrap();
+            let _ = held.2.recv_timeout(std::time::Duration::from_secs(30));
+        }
+    });
+    let app = h.app.clone();
+    let id = preview_id.clone();
+    let import = tokio::spawn(async move {
+        send(
+            &app,
+            "POST",
+            "/api/data-entities/SALES_OrderEntity/import/commit",
+            Some(owner()),
+            Some(json!({"previewId": id})),
+            None,
+        )
+        .await
+    });
+    tokio::task::spawn_blocking(move || started.recv_timeout(std::time::Duration::from_secs(30)))
+        .await
+        .unwrap()
+        .expect("no second batch");
+    replace_sales(&h.app, &[("script", "SALES_Rules")]).await;
+    release.send(()).unwrap();
+    let (status, body) = import.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "stale_revision", "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("20 documents saved"),
+        "{body}"
+    );
+    let db = rusqlite::Connection::open(h.dir.join("web.db")).unwrap();
+    let (status, error): (String, String) = db
+        .query_row(
+            "SELECT status, error FROM FW_DataJob WHERE jobId=?1",
+            [&preview_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "failed");
+    assert!(error.contains("20 documents saved"), "{error}");
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM SALES_Order", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 20);
+}
+
 #[tokio::test]
 async fn unsafe_package_paths_are_refused() {
     let h = harness().await;

@@ -8,6 +8,7 @@ use crate::data::files::{self, UploadError};
 use crate::data::{DataError, DataOp, DataPolicy, Engine, open_crypto};
 use crate::http::error::{ApiError, ApiResult};
 use crate::http::state::AppState;
+use crate::js::ready::{self, Ready, WriteOp};
 use axum::{
     Json, Router,
     body::Body,
@@ -168,21 +169,45 @@ pub(crate) async fn with_engine<T: Send + 'static>(
 ) -> ApiResult<T> {
     let db_state = state.clone();
     state
-        .db(move |db| {
-            crate::data::tx::in_transaction(db, |conn| {
-                let registry = crate::data::live_registry(&db_state.instance.state_dir, conn)
-                    .map_err(|_| DataError::Internal)?;
-                let crypto = open_crypto(&db_state.instance.state_dir, conn)?;
-                let grants = PolicyGrants {
-                    registry: registry.as_ref(),
-                };
-                let policy = policy(conn, &db_state, &caller, &grants)?;
-                let engine = Engine::new(conn, &registry, &policy, &crypto);
-                work(&engine, conn)
-            })
-            .map_err(map_error)
-        })
+        .db(move |db| engine_in(db, &db_state, &caller, None, work))
         .await
+}
+
+/// [`with_engine`] for work that saves records: their script worker is loaded
+/// before the database lock.
+async fn with_writer<T: Send + 'static>(
+    state: &AppState,
+    caller: Caller,
+    writes: Vec<(String, WriteOp)>,
+    work: impl FnOnce(&Engine<'_>, &rusqlite::Connection) -> Result<T, DataError> + Send + 'static,
+) -> ApiResult<T> {
+    let db_state = state.clone();
+    ready::write(state, &caller.clone(), writes, move |db, ready| {
+        engine_in(db, &db_state, &caller, ready, work)
+    })
+    .await
+}
+
+fn engine_in<T>(
+    db: &mut rusqlite::Connection,
+    state: &AppState,
+    caller: &Caller,
+    ready: Option<Ready>,
+    work: impl FnOnce(&Engine<'_>, &rusqlite::Connection) -> Result<T, DataError>,
+) -> ApiResult<T> {
+    crate::data::tx::in_transaction(db, |conn| {
+        let registry = crate::data::live_registry(&state.instance.state_dir, conn)
+            .map_err(|_| DataError::Internal)?;
+        let crypto = open_crypto(&state.instance.state_dir, conn)?;
+        let grants = PolicyGrants {
+            registry: registry.as_ref(),
+        };
+        let policy = policy(conn, state, caller, &grants)?;
+        let mut engine = Engine::new(conn, &registry, &policy, &crypto);
+        engine.script_hooks.give(ready);
+        work(&engine, conn)
+    })
+    .map_err(map_error)
 }
 
 fn parent_of(table: String, id: String) -> ApiResult<(String, i64)> {
@@ -990,7 +1015,11 @@ async fn import_commit(
         let table = table.clone();
         let key = key_field.clone();
         let job_id = job.clone();
-        let (outcomes, after) = with_engine(&state, caller.clone(), move |engine, conn| {
+        let mut writes = ready::writes(&table, WriteOp::Create, None);
+        if upsert {
+            writes.extend(ready::writes(&table, WriteOp::Update, None));
+        }
+        let (outcomes, after) = with_writer(&state, caller.clone(), writes, move |engine, conn| {
             let mut outcomes = Vec::new();
             for (row, body) in work {
                 let body = match body {
@@ -1393,10 +1422,12 @@ async fn entity_preview(
     multipart: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> ApiResult<Json<Value>> {
     let check = name.clone();
-    let def = with_engine(&state, caller.clone(), move |engine, _| {
+    // The workspace the definition comes from: only into it is the file staged.
+    let (def, stamp) = with_engine(&state, caller.clone(), move |engine, conn| {
         let def = entity_of(engine, &check)?;
         entity_write_access(engine, &def)?;
-        Ok(def)
+        let stamp = crate::meta::workspace_stamp(conn).map_err(|_| DataError::Internal)?;
+        Ok((def, stamp))
     })
     .await?;
     let mut multipart =
@@ -1453,8 +1484,17 @@ async fn entity_preview(
     let entity = def.name.clone();
     let stored_id = id.clone();
     let stored_path = path.to_string_lossy().into_owned();
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
+            crate::auth::recheck::seam::run(&state_dir, "entity_stage", db);
+            if crate::meta::workspace_stamp(db)? != stamp {
+                let _ = std::fs::remove_file(&stored_path);
+                return Err(ApiError::conflict(
+                    "stale_revision",
+                    "Workspace changed; upload the file again",
+                ));
+            }
             cleanup_entity_jobs(db, &jobs_dir_for(&stored_path)).map_err(map_error)?;
             db.execute(
                 "INSERT INTO FW_DataJob(jobId, type, entityName, status, requestedBy, inputPath, createdAt, modifiedAt)
@@ -1686,7 +1726,16 @@ async fn entity_commit(
         let before = progress.clone();
         let job_id = job.clone();
         let root_def = def.clone();
-        let (results, after) = with_engine(&state, caller.clone(), move |engine, conn| {
+        let writes = std::iter::once(&def.root)
+            .chain(def.lines.iter().map(|line| &line.table))
+            .map(|table| (table.clone(), WriteOp::Save))
+            .collect();
+        let written = with_writer(&state, caller.clone(), writes, move |engine, conn| {
+            // The job ends when its app is replaced: nothing goes into the new one.
+            let running = xch::job_status(conn, &job_id)?.is_some_and(|(_, s)| s == "running");
+            if !running {
+                return Err(DataError::Internal);
+            }
             let mut out = Vec::new();
             for (index, key, document) in batch {
                 match document {
@@ -1717,7 +1766,11 @@ async fn entity_commit(
             xch::save_progress(conn, &job_id, &after).map_err(|_| DataError::Internal)?;
             Ok((out, after))
         })
-        .await?;
+        .await;
+        let (results, after) = match written {
+            Ok(written) => written,
+            Err(error) => return Err(ended_job(&state, &job).await?.unwrap_or(error)),
+        };
         for (index, key, result) in results {
             match result {
                 Ok(outcome) => {
@@ -1786,6 +1839,29 @@ async fn entity_commit(
         "failed": failures.len(),
         "errorFile": error_link,
     })))
+}
+
+/// The answer for a job that something else ended while it was being written.
+async fn ended_job(state: &AppState, job: &str) -> ApiResult<Option<ApiError>> {
+    let id = job.to_string();
+    state
+        .db(move |db| {
+            let (status, error): (String, Option<String>) = db.query_row(
+                "SELECT status, error FROM FW_DataJob WHERE jobId = ?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Ok((status != "running").then(|| {
+                ApiError::conflict(
+                    "stale_revision",
+                    format!(
+                        "Workspace changed; the import stopped. {}",
+                        error.unwrap_or_default()
+                    ),
+                )
+            }))
+        })
+        .await
 }
 
 /// Ends an entity job, removes its staged input, and records the error file path.

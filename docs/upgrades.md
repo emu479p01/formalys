@@ -4,6 +4,7 @@
 
 ## Contents
 
+- [Moving to 1.12.1](#moving-to-1121)
 - [Moving to 1.12.0](#moving-to-1120)
 - [Moving to 1.11.0](#moving-to-1110)
 - [Moving to 1.10.0](#moving-to-1100)
@@ -22,6 +23,14 @@
 - [Upgrade to schema 7 (0.17)](#upgrade-to-schema-7-017)
 - [Upgrade to schema 6 (0.13 and 0.14)](#upgrade-to-schema-6-013-and-014)
 - [Upgrade to schema 5 (0.5)](#upgrade-to-schema-5-05)
+
+## Moving to 1.12.1
+
+1.12.1 keeps schema 11 and adds no settings to applications. Update from 1.12.0 in the browser or on the command line; records and settings stay.
+
+- **"Workspace changed"** can now also appear when you confirm the removal of an application, or a change of a function that was allowed other encrypted fields since the preview. Look again and confirm.
+- **AI proposals** that change a function with encrypted fields and were made before the update must be made again.
+- **Rollback to 1.12.0** needs no preparation.
 
 ## Moving to 1.12.0
 

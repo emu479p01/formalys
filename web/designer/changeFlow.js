@@ -307,6 +307,8 @@ export async function openChangeReviewModal({
   let staleServerArtifacts = null;
   let mergeChoicesByOp = new Map(); // opIdx -> { [fieldKey]: 'mine' | 'server' }
   let expiredError = false;
+  // Why a new check of an expired or stale preview did not get an answer.
+  let recheckError = null;
   let highRiskConfirmed = false;
   let busy = false;
   // From the confirm button until the saved item is loaded.
@@ -334,6 +336,11 @@ export async function openChangeReviewModal({
   }
 
   async function runValidate(overrideRevision = null, overrideOperations = null) {
+    // Restored when the new check fails, so that it can be asked for again.
+    const before = expiredError || staleServerArtifacts
+      ? { expiredError, staleServerArtifacts, currentBaseRevision, activeOperations }
+      : null;
+    recheckError = null;
     busy = true;
     validationErr = null;
     staleServerArtifacts = null;
@@ -375,6 +382,9 @@ export async function openChangeReviewModal({
         } else {
           validationErr = new Error(err.message || norm.message);
         }
+      } else if (before) {
+        ({ expiredError, staleServerArtifacts, currentBaseRevision, activeOperations } = before);
+        recheckError = err;
       } else {
         validationErr = err;
       }
@@ -429,6 +439,11 @@ export async function openChangeReviewModal({
     }
   }
 
+  function recheckBanner() {
+    const text = recheckError instanceof ApiError ? recheckError.message : String(recheckError);
+    return renderBanner({ type: 'error', text });
+  }
+
   function renderStaleComparison() {
     const serverList = staleServerArtifacts?.artifacts || [];
 
@@ -438,6 +453,8 @@ export async function openChangeReviewModal({
         text: `${t('ui.designer.review.staleTitle')}: ${t('ui.designer.review.staleDesc')}`,
       }),
     );
+
+    if (recheckError) bodyHost.appendChild(recheckBanner());
 
     let hasMergeableDiffs = false;
 
@@ -611,6 +628,7 @@ export async function openChangeReviewModal({
       bodyHost.appendChild(
         renderBanner({ type: 'warning', text: t('ui.designer.review.expiredBanner') }),
       );
+      if (recheckError) bodyHost.appendChild(recheckBanner());
       footerHost.appendChild(
         el('button', {
           type: 'button',
@@ -833,8 +851,10 @@ export function openPackagePreviewModal({ store, preview, onApplied, onRevalidat
             type: 'button',
             className: 'btn btn-primary',
             'data-testid': 'pkg-revalidate-btn',
-            text: t('ui.designer.review.revalidateBtn'),
+            disabled: busy,
+            text: t(busy ? 'ui.common.loading' : 'ui.designer.review.revalidateBtn'),
             onClick: async () => {
+              if (busy) return;
               busy = true;
               render();
               try {

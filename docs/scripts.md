@@ -30,7 +30,9 @@ The check does not make other people's saves wait. If the application or your ri
 
 Code above the limit is refused in the preview, with its present size.
 
-The code of a function loads when the function is first used in a call, so many functions cost a save nothing. Scripts register events and hooks, so all of them load every time. From 1 MiB of scripts, Formalys keeps two loaded workers ready. Each serves one call and is then replaced.
+The code of a function loads when the function is first used in a call, so many functions cost a save nothing. Scripts register events and hooks, so a worker loads all of them. From 1 MiB of scripts, Formalys keeps two loaded workers ready. Each serves one call and is then replaced. From that size it also remembers what the scripts listen to, and a save that no script listens to loads no worker.
+
+Register events and hooks unconditionally. A registration that depends on the time or on other data is seen only when a worker loads.
 
 Measured on a server with 4 cores:
 
@@ -41,9 +43,10 @@ Measured on a server with 4 cores:
 | 50 MiB | 4 s | 202 MiB |
 | 100 MiB | 8 s | 398 MiB |
 
-- **Saves** in an instance with 95 MiB of scripts took under 0.1 s with a ready worker. Without one, right after a start or a publication or when many people save at once, a save waits for the load.
-- **Memory:** plan for up to seven workers at once: three for functions, one for events, one for the check of a preview and two kept ready. With 100 MiB of scripts that is about 2.8 GiB. Right after a publication it can briefly be more.
-- **Importing** a package of about 48 MiB into an instance that already held as much took about 45 seconds for the preview and 35 for the confirmation. The server prepares both without blocking the database, one large change at a time. A save can still wait ten seconds or more while a worker loads all that code, also when nothing is imported. Import large packages at a quiet time.
+- **Saves** in an instance with 95 MiB of scripts took under 0.1 s with a ready worker. Without one, a save that a script listens to waits for the load, and such saves queue one at a time. Other requests do not wait for that load.
+- **After a start or a publication** that changes scripts, functions, tables or applications, every save waits until Formalys knows again what the scripts listen to. A save made during a publication can wait for two loads: 10 to 15 seconds with 48 MiB.
+- **Memory:** plan for up to seven workers at once: three for asynchronous functions, one for events and other functions, one for the check of a preview and two kept ready. With 100 MiB of scripts that is about 2.8 GiB. Around a publication it can briefly be more.
+- **Importing** a package of about 48 MiB into an instance that already held as much took about 45 seconds for the preview and 35 for the confirmation. The server prepares both without blocking the database, one large change at a time. Import large packages at a quiet time.
 
 Put business code into functions where you can, and keep scripts small.
 

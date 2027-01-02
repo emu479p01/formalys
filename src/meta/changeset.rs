@@ -76,6 +76,10 @@ pub struct ChangeSetPreview {
     pub workspace_revision: String,
     #[serde(skip)]
     pub candidate_artifacts: Vec<Value>,
+    /// Encrypted fields, as `table.field`, that each changed or removed function
+    /// held when the preview was made. Never part of an answer.
+    #[serde(skip)]
+    pub function_fields: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 fn canonical(value: &Value) -> Value {
@@ -345,6 +349,7 @@ pub fn preview_change_set_scoped(
             destructive: false,
             workspace_revision,
             candidate_artifacts: current,
+            function_fields: Default::default(),
         };
     };
     if change_set.base_revision != base_revision {
@@ -583,6 +588,7 @@ pub fn preview_change_set_scoped(
         diff,
         schema_effects,
         candidate_artifacts: working,
+        function_fields: Default::default(),
     }
 }
 

@@ -12,9 +12,12 @@ use crate::{
         error::{ApiError, ApiResult},
         state::AppState,
     },
+    js::ready::{self, Ready, WriteOp},
+    meta::Registry,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 const LIFETIME_SECS: i64 = 24 * 60 * 60;
 const MAX_PENDING: i64 = 20;
@@ -386,8 +389,9 @@ pub(crate) fn confirm(
     db: &Connection,
     person: &Person<'_>,
     mut row: Proposal,
+    ready: Option<Ready>,
 ) -> ApiResult<Value> {
-    let result = save(state, db, person, &mut row);
+    let result = save(state, db, person, &mut row, ready);
     match &result {
         Ok(_) => audit(db, person.account, &row, "confirm", "success")?,
         Err(error) if error.status.is_server_error() => {}
@@ -408,11 +412,40 @@ pub(crate) fn confirm(
     result
 }
 
+/// The registry a confirmation needs a script worker for: the person may save
+/// this pending proposal, and a script may listen to its write.
+pub(crate) fn needs_worker(
+    state: &AppState,
+    db: &Connection,
+    person: &Person<'_>,
+    row: &Proposal,
+) -> Option<Arc<Registry>> {
+    if row.status != "pending" || now() >= row.expires_at {
+        return None;
+    }
+    let op = if row.op == "update" {
+        WriteOp::Update
+    } else {
+        WriteOp::Create
+    };
+    let registry = crate::data::live_registry(&state.instance.state_dir, db).ok()?;
+    let allowed = with_scope(state, db, person, &row.app, None, |scope| {
+        let (_, access) = scope.table(&row.table)?;
+        Ok(match op {
+            WriteOp::Update => access.edit,
+            _ => access.create,
+        })
+    });
+    (allowed.unwrap_or(false) && ready::listened(&registry, &ready::writes(&row.table, op, None)))
+        .then_some(registry)
+}
+
 fn save(
     state: &AppState,
     db: &Connection,
     person: &Person<'_>,
     row: &mut Proposal,
+    ready: Option<Ready>,
 ) -> ApiResult<Value> {
     with_scope(state, db, person, &row.app.clone(), None, |scope| {
         let (_, access) = scope.table(&row.table)?;
@@ -458,6 +491,7 @@ fn save(
         let saved = crate::data::tx::nested(db, |conn| {
             let mut engine = Engine::new(conn, scope.registry, &scope.policy, scope.crypto);
             engine.reference_gate = Some(&open);
+            engine.script_hooks.give(ready);
             let saved = match row.record_id {
                 Some(id) => engine.update(&row.table, id, &body),
                 None => engine.create(&row.table, &body),

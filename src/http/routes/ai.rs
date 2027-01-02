@@ -600,6 +600,7 @@ fn stage(
         apps,
         owner_only: meta::owner_only_diff(&stored, &preview.candidate_artifacts),
         executable_changes: meta::executable_changes(&stored, &preview.candidate_artifacts),
+        function_fields: preview.function_fields.clone(),
         public: preview,
     };
     let value = proposals::create(db, token.account_id, token.source, &change_set, &record)?;
@@ -710,9 +711,15 @@ async fn list_proposals(
                 let mut stale = pending
                     && proposal.preview.revision
                         != proposal_revision(&stored, &proposal.preview.apps);
+                let mut candidate = Vec::new();
                 let artifacts = if pending {
                     match live_proposal_preview(&context, db, caller, &proposal, &stored) {
-                        Ok(preview) => review_artifacts(&stored, &preview.candidate_artifacts),
+                        Ok(preview) => {
+                            let artifacts =
+                                review_artifacts(&stored, &preview.candidate_artifacts);
+                            candidate = preview.candidate_artifacts;
+                            artifacts
+                        }
                         Err(error) if error.status.is_server_error() => return Err(error),
                         Err(_) => {
                             stale = true;
@@ -722,8 +729,25 @@ async fn list_proposals(
                 } else {
                     Value::Null
                 };
+                // Only for the Master Admin: the grants are theirs alone to know.
+                stale = stale
+                    || pending
+                        && owner
+                        && designer::function_fields_changed(
+                            db,
+                            &proposal.preview.public.diff,
+                            &stored,
+                            &candidate,
+                            &proposal.preview.function_fields,
+                        )?;
                 if pending && owner {
-                    designer::mark_secret_functions(db, &mut proposal.preview.public, true)?;
+                    proposal.preview.public.candidate_artifacts = candidate;
+                    designer::mark_secret_functions(
+                        db,
+                        &mut proposal.preview.public,
+                        &stored,
+                        true,
+                    )?;
                 }
                 let executable = if pending {
                     proposal.preview.executable_changes
@@ -889,6 +913,7 @@ async fn approve_proposal(
             let response =
                 json!({"ok":true, "revision": preview.next_revision, "diff":preview.diff});
             auth::recheck::seam::run(&context.instance.state_dir, "ai_proposal", db);
+            let moved = std::cell::Cell::new(false);
             designer::store(&context)
                 .apply_checked_with(
                     db,
@@ -909,6 +934,17 @@ async fn approve_proposal(
                                 &preview.candidate_artifacts,
                                 DesignChange::Edit,
                             )
+                            && designer::function_fields_changed(
+                                tx,
+                                &preview.diff,
+                                before,
+                                &preview.candidate_artifacts,
+                                &proposal.preview.function_fields,
+                            )
+                            .is_ok_and(|changed| {
+                                moved.set(changed);
+                                !changed
+                            })
                     },
                     Some(&mut *checks),
                     |tx| {
@@ -925,6 +961,7 @@ async fn approve_proposal(
                 )
                 .map_err(|error| match error {
                     meta::ApplyError::StaleRevision => stale_proposal(),
+                    meta::ApplyError::Refused if moved.get() => stale_proposal(),
                     meta::ApplyError::Refused => ApiError::conflict(
                         "proposal_changed",
                         "Proposal or approval rights changed",

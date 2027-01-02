@@ -39,6 +39,9 @@ struct RemoveBody {
     confirmation: String,
     #[serde(default)]
     backup: String,
+    /// The `revision` of the look this removal was decided from.
+    #[serde(default)]
+    revision: Option<Value>,
 }
 
 /// The metadata change that removes the app.
@@ -133,6 +136,7 @@ async fn preview(
                 return Err(ApiError::forbidden());
             }
             check_app(&db_state, db, &app)?;
+            let revision = meta::workspace_stamp(db)?;
             let stored = super::designer::store(&db_state).load(db)?;
             let change = change_of(&stored, &app);
             let (after, errors) = meta::preview_registry(&change.preview.candidate_artifacts);
@@ -171,6 +175,7 @@ async fn preview(
                 "deletedEntities": deleted_entities,
                 "staying": staying,
                 "code": code,
+                "revision": revision,
                 "app": plan.app,
                 "label": plan.label,
                 "tables": tables,
@@ -225,7 +230,7 @@ async fn remove(
     let gate = super::backups::hold_idle(&state, account_id).await?;
     let runs = crate::ai::chat::runs::store_for(&state.instance.state_dir);
     let db_state = state.clone();
-    let (name, confirmation) = (app.clone(), body.confirmation);
+    let (name, confirmation, revision) = (app.clone(), body.confirmation, body.revision);
     // The workspace in which the typed name was accepted: only it is removed from.
     let accepted = state
         .db(move |db| {
@@ -236,7 +241,19 @@ async fn remove(
                     format!("Type '{name}' to confirm permanent removal"),
                 ));
             }
-            Ok(meta::workspace_stamp(db)?)
+            let stamp = meta::workspace_stamp(db)?;
+            if let Some(revision) = revision {
+                let Some(seen) = revision.as_i64() else {
+                    return Err(ApiError::invalid(
+                        "revision",
+                        "The revision must be a whole number",
+                    ));
+                };
+                if seen != stamp {
+                    return Err(stale());
+                }
+            }
+            Ok(stamp)
         })
         .await?;
     if !recent_backup(&body.backup) {
