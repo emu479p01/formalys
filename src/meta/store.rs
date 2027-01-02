@@ -448,8 +448,14 @@ impl MetaStore {
         drop_app_access(&tx, stored, &preview.candidate_artifacts, account_id)
             .map_err(ApplyError::Database)?;
         drop_replaced_app_history(&tx, change_set).map_err(ApplyError::Database)?;
-        end_removed_imports(&tx, stored, &preview.candidate_artifacts, change_set)
-            .map_err(ApplyError::Database)?;
+        end_removed_imports(
+            &tx,
+            stored,
+            before,
+            &preview.candidate_artifacts,
+            change_set,
+        )
+        .map_err(ApplyError::Database)?;
         crate::ai::data::store::revoke_replaced(&tx, stored, change_set)
             .map_err(ApplyError::Database)?;
         crate::ai::data::store::prune(&tx, &after).map_err(ApplyError::Database)?;
@@ -738,12 +744,18 @@ fn drop_app_history(tx: &Transaction<'_>, app: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The app and model of a definition.
+type Placement = (Option<String>, Option<String>);
+
 /// Ends the waiting and running imports of every table and data entity that the
-/// change removes: deleted by name, or part of an app that is removed or replaced.
-/// An update ends nothing. `stored` is the workspace before the change.
+/// change removes, and of every entity that writes to such a table. Removed means:
+/// no definition of the name is left, the definition in effect is deleted by name,
+/// or an app that defines the name is removed or replaced. An update ends nothing.
+/// `stored` and `before` are the workspace before the change.
 fn end_removed_imports(
     tx: &Transaction<'_>,
     stored: &[Value],
+    before: &Registry,
     after: &[Value],
     change_set: &Value,
 ) -> rusqlite::Result<()> {
@@ -755,33 +767,66 @@ fn end_removed_imports(
             .map(|id| id.name)
             .collect()
     };
-    let deleted = |kind: &str| -> HashSet<&str> {
-        change_set["operations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|operation| operation["op"] == "delete" && operation["kind"] == kind)
-            .filter_map(|operation| operation["name"].as_str())
-            .collect()
-    };
+    let deletes: Vec<&Value> = change_set["operations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|operation| operation["op"] == "delete")
+        .collect();
     let (old_apps, new_apps) = (ids(stored, "app"), ids(after, "app"));
-    let replaced = deleted("app");
-    for (kind, job_type) in [("table", "table-import"), ("dataEntity", "entity-import")] {
+    let mut gone_apps: HashSet<&str> = old_apps.difference(&new_apps).map(String::as_str).collect();
+    gone_apps.extend(
+        deletes
+            .iter()
+            .filter(|operation| operation["kind"] == "app")
+            .filter_map(|operation| operation["name"].as_str()),
+    );
+    // The stored names of a kind that are removed. `in_effect` gives the app and
+    // model of the definition the workspace used.
+    let removed = |kind: &str, in_effect: &dyn Fn(&str) -> Placement| {
         let kept = ids(after, kind);
-        let named = deleted(kind);
-        let ended: HashSet<String> = stored
+        stored
             .iter()
             .filter_map(ArtifactId::of)
+            .filter(|id| id.kind == kind)
             .filter(|id| {
-                id.kind == kind
-                    && (!kept.contains(&id.name)
-                        || named.contains(id.name.as_str())
-                        || replaced.contains(id.app.as_str())
-                        || (old_apps.contains(&id.app) && !new_apps.contains(&id.app)))
+                let (app, model) = in_effect(&id.name);
+                let names = |wanted: &Value, found: &Option<String>| {
+                    wanted
+                        .as_str()
+                        .is_none_or(|wanted| found.as_deref() == Some(wanted))
+                };
+                !kept.contains(&id.name)
+                    || gone_apps.contains(id.app.as_str())
+                    || deletes.iter().any(|operation| {
+                        operation["kind"] == kind
+                            && operation["name"] == id.name.as_str()
+                            && names(&operation["app"], &app)
+                            && names(&operation["model"], &model)
+                    })
             })
             .map(|id| id.name)
-            .collect();
-        for name in ended {
+            .collect::<HashSet<String>>()
+    };
+    let tables = removed("table", &|name| {
+        before.table(name).map_or((None, None), |table| {
+            (table.app.clone(), table.model.clone())
+        })
+    });
+    let mut entities = removed("dataEntity", &|name| {
+        before.data_entity(name).map_or((None, None), |entity| {
+            (entity.app.clone(), entity.model.clone())
+        })
+    });
+    // An entity writes to its root and line tables, whichever app owns them.
+    entities.extend(ids(stored, "dataEntity").into_iter().filter(|name| {
+        crate::data::exchange::entity_def(before, name).is_some_and(|entity| {
+            tables.contains(&entity.root)
+                || entity.lines.iter().any(|line| tables.contains(&line.table))
+        })
+    }));
+    for (job_type, names) in [("table-import", tables), ("entity-import", entities)] {
+        for name in names {
             tx.execute(
                 "UPDATE FW_DataJob SET status='expired', modifiedAt=?3
                  WHERE type=?1 AND status='staged' AND entityName=?2",
