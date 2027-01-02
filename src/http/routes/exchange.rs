@@ -921,7 +921,7 @@ async fn import_commit(
     let needs_update = upsert;
     let check_table = table.clone();
     let key_check = key_field.clone();
-    let field_types = with_engine(&state, caller.clone(), move |engine, _| {
+    let (field_types, stamp) = with_engine(&state, caller.clone(), move |engine, conn| {
         let meta = engine
             .registry
             .table(&check_table)
@@ -951,7 +951,8 @@ async fn import_commit(
             )?;
             return Err(DataError::Forbidden);
         }
-        Ok(meta.fields.clone())
+        let stamp = crate::meta::workspace_stamp(conn).map_err(|_| DataError::Internal)?;
+        Ok((meta.fields.clone(), stamp))
     })
     .await?;
     let parsed = parse_upload(std::mem::replace(
@@ -1000,8 +1001,19 @@ async fn import_commit(
     }
     let actor = caller.email.clone();
     let job_table = table.clone();
+    let state_dir = state.instance.state_dir.clone();
     let job = state
-        .db(move |db| xch::start_job(db, "table-import", &job_table, &actor).map_err(map_error))
+        .db(move |db| {
+            crate::auth::recheck::seam::run(&state_dir, "table_import", db);
+            // The mapping belongs to the table as it was when the file arrived.
+            if crate::meta::workspace_stamp(db)? != stamp {
+                return Err(ApiError::conflict(
+                    "stale_revision",
+                    "Workspace changed; upload the file again",
+                ));
+            }
+            xch::start_job(db, "table-import", &job_table, &actor).map_err(map_error)
+        })
         .await?;
     let mut progress = xch::Progress::start("rows");
     let mut failed: Vec<Value> = Vec::new();
@@ -1019,7 +1031,7 @@ async fn import_commit(
         if upsert {
             writes.extend(ready::writes(&table, WriteOp::Update, None));
         }
-        let (outcomes, after) = with_writer(&state, caller.clone(), writes, move |engine, conn| {
+        let written = with_writer(&state, caller.clone(), writes, move |engine, conn| {
             let mut outcomes = Vec::new();
             for (row, body) in work {
                 let body = match body {
@@ -1084,7 +1096,11 @@ async fn import_commit(
             xch::save_progress(conn, &job_id, &after).map_err(|_| DataError::Internal)?;
             Ok((outcomes, after))
         })
-        .await?;
+        .await;
+        let (outcomes, after) = match written {
+            Ok(written) => written,
+            Err(error) => return Err(ended_job(&state, &job).await?.unwrap_or(error)),
+        };
         for outcome in outcomes {
             if let Err((row, message)) = outcome {
                 failed.push(json!({"row": row, "error": message}));
@@ -1100,12 +1116,19 @@ async fn import_commit(
     });
     let finish_summary = summary.clone();
     let finish_id = job.clone();
-    state
+    let state_dir = state.instance.state_dir.clone();
+    let closed = state
         .db(move |db| {
+            crate::auth::recheck::seam::run(&state_dir, "import_close", db);
             xch::finish_job(db, &finish_id, "completed", Some(&finish_summary), None)
                 .map_err(map_error)
         })
         .await?;
+    if !closed {
+        return Err(ended_job(&state, &job)
+            .await?
+            .unwrap_or_else(ApiError::internal));
+    }
     Ok(Json(json!({
         "jobId": job,
         "inserted": progress.inserted,
@@ -1599,7 +1622,9 @@ async fn entity_commit(
             None,
         )
         .await?;
-        return Err(ApiError::internal());
+        return Err(ended_job(&state, &job)
+            .await?
+            .unwrap_or_else(ApiError::internal));
     };
     let header = sources
         .iter()
@@ -1819,7 +1844,7 @@ async fn entity_commit(
         "linesUpdated": totals.line_updated,
         "failed": failures.len(),
     });
-    finish_entity_job(
+    let closed = finish_entity_job(
         &state,
         &job,
         "completed",
@@ -1828,6 +1853,11 @@ async fn entity_commit(
         error_file.as_deref(),
     )
     .await?;
+    if !closed {
+        return Err(ended_job(&state, &job)
+            .await?
+            .unwrap_or_else(ApiError::internal));
+    }
     let error_link =
         (!failures.is_empty()).then(|| format!("/api/data-entities/jobs/{job}/errors"));
     Ok(Json(json!({
@@ -1865,6 +1895,7 @@ async fn ended_job(state: &AppState, job: &str) -> ApiResult<Option<ApiError>> {
 }
 
 /// Ends an entity job, removes its staged input, and records the error file path.
+/// False when something else ended the job first; only its files are removed then.
 async fn finish_entity_job(
     state: &AppState,
     job: &str,
@@ -1872,24 +1903,30 @@ async fn finish_entity_job(
     summary: Option<&Value>,
     error: Option<&str>,
     result: Option<&str>,
-) -> ApiResult<()> {
+) -> ApiResult<bool> {
     let id = job.to_string();
     let status = status.to_string();
     let summary = summary.cloned();
     let error = error.map(str::to_string);
     let result = result.map(str::to_string);
     let jobs = jobs_dir(state);
+    let state_dir = state.instance.state_dir.clone();
     state
         .db(move |db| {
-            xch::finish_job(db, &id, &status, summary.as_ref(), error.as_deref())
+            crate::auth::recheck::seam::run(&state_dir, "import_close", db);
+            let closed = xch::finish_job(db, &id, &status, summary.as_ref(), error.as_deref())
                 .map_err(map_error)?;
+            if !closed && let Some(unused) = &result {
+                let _ = std::fs::remove_file(unused);
+            }
+            let result = result.filter(|_| closed);
             db.execute(
                 "UPDATE FW_DataJob SET resultPath = ?2, inputPath = NULL WHERE jobId = ?1",
                 rusqlite::params![id, result],
             )
             .map_err(|_| ApiError::internal())?;
             let _ = std::fs::remove_file(jobs.join(format!("{id}.json")));
-            Ok(())
+            Ok(closed)
         })
         .await
 }
