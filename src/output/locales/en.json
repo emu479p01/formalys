@@ -1,6 +1,8 @@
 {
   "yes": "Yes",
   "no": "No",
+  "from": "{label} (from)",
+  "to": "{label} (to)",
   "cut": "Showing the first {rows} rows",
   "linesCut": "Showing the first {rows} line rows"
 }
