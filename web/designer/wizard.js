@@ -39,6 +39,7 @@ export function renderAppWizard({ store, state, router, notify, reloadMetadata, 
     modelName: 'core',
     modelLabel: 'Core',
     modelLayer: 'DEV',
+    modelVersion: '',
     emptyApp: false,
     entityName: '',
     entityLabel: '',
@@ -318,6 +319,16 @@ export function renderAppWizard({ store, state, router, notify, reloadMetadata, 
       }, LAYERS.map((l) =>
         el('option', { value: l, text: l, selected: l === wizard.modelLayer }),
       ));
+      const mVersion = el('input', {
+        id: 'wiz-model-version',
+        type: 'text',
+        className: 'input mono',
+        maxlength: 64,
+        placeholder: '1.0.0',
+        value: wizard.modelVersion || '',
+        'data-testid': 'wizard-model-version',
+        onInput: () => { wizard.modelVersion = mVersion.value; },
+      });
       const emptyCb = el('input', {
         type: 'checkbox',
         id: 'wiz-empty-app-2',
@@ -341,6 +352,11 @@ export function renderAppWizard({ store, state, router, notify, reloadMetadata, 
           el('div', { className: 'field' }, [
             el('label', { for: 'wiz-model-layer', text: t('ui.designer.layer') }),
             mLayer,
+          ]),
+          el('div', { className: 'field' }, [
+            el('label', { for: 'wiz-model-version', text: t('ui.designer.version') }),
+            mVersion,
+            el('p', { className: 'field-hint', text: t('ui.designer.versionHelp') }),
           ]),
         ]),
       );

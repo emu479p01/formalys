@@ -520,14 +520,8 @@ async fn import_preview(
                         assert_placement(artifact)?;
                         let diagnostics = meta::validate_artifact(artifact);
                         if !diagnostics.is_empty() {
-                            return Err(ApiError::new(
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                "artifact",
-                                format!(
-                                    "Invalid artifact '{}'",
-                                    artifact.get("name").and_then(Value::as_str).unwrap_or("")
-                                ),
-                            ));
+                            let name = artifact.get("name").and_then(Value::as_str);
+                            return Err(invalid_artifact(name.unwrap_or(""), &diagnostics));
                         }
                     }
                 }
@@ -571,11 +565,7 @@ async fn import_preview(
                     }
                     let diagnostics = meta::validate_artifact(&artifact);
                     if !diagnostics.is_empty() {
-                        return Err(ApiError::new(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "artifact",
-                            format!("Invalid artifact '{}'", id.name),
-                        ));
+                        return Err(invalid_artifact(&id.name, &diagnostics));
                     }
                     if artifact.get("kind").and_then(Value::as_str) == Some("app") {
                         if stored.iter().all(|item| {
@@ -608,6 +598,7 @@ async fn import_preview(
                     }));
                 }
             }
+            let versions = package_versions(&pkg, stored, &operations, &app);
             let change_set = json!({
                 "version": 1,
                 "baseRevision": "",
@@ -652,6 +643,7 @@ async fn import_preview(
                     "frameworkVersion": pkg.get("frameworkVersion"),
                     "exportedAt": pkg.get("exportedAt"),
                     "artifactCount": pkg.get("artifacts").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+                    "versions": versions,
                 }),
                 replaced: pkg.pointer("/scope/models").cloned(),
                 scope_type: scope_type.to_string(),
@@ -726,6 +718,44 @@ async fn import_preview(
         .await
 }
 
+fn invalid_artifact(name: &str, diagnostics: &[meta::SchemaDiagnostic]) -> ApiError {
+    let mut message = format!("Invalid artifact '{name}'");
+    // A version is typed by a person, so the rule is told.
+    if let Some(item) = diagnostics
+        .iter()
+        .find(|item| item.code == "invalid_version")
+    {
+        message = format!("{message}: {}", item.message);
+    }
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "artifact", message)
+}
+
+/// The installed and incoming version of each model in the package. Only for a
+/// caller who may move this app.
+fn package_versions(pkg: &Value, stored: &[Value], operations: &[Value], app: &str) -> Vec<Value> {
+    let is_app = |item: &&Value| item["kind"] == "app" && item["name"] == app;
+    let Some(brought) = pkg["artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(is_app)
+    else {
+        return Vec::new();
+    };
+    let Some(next) = operations.iter().map(|op| &op["artifact"]).find(is_app) else {
+        return Vec::new();
+    };
+    let mut versions = meta::package::model_versions(stored.iter().find(is_app), next);
+    versions.retain(|item| {
+        brought["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|model| model["name"] == item["model"])
+    });
+    versions
+}
+
 /// A package that was read and previewed, and not yet remembered.
 struct Uploaded {
     drafted: Drafted,
@@ -776,6 +806,16 @@ async fn apps_models(State(state): State<AppState>, caller: Caller) -> ApiResult
                 .into_iter()
                 .map(|manifest| {
                     let mut value = serde_json::to_value(&manifest).unwrap();
+                    // The app's version is that of its base: the lowest layer, and
+                    // the first of the manifest among equals.
+                    value["version"] = json!(
+                        manifest
+                            .models
+                            .iter()
+                            .flatten()
+                            .min_by_key(|model| model.layer.index())
+                            .and_then(|model| model.version.as_ref())
+                    );
                     value["readOnlyReasons"] =
                         json!(blocked.get(&manifest.name).cloned().unwrap_or_default());
                     value["history"] = json!(
@@ -841,6 +881,7 @@ async fn apps_models(State(state): State<AppState>, caller: Caller) -> ApiResult
                                     "name": model.name,
                                     "label": model.label,
                                     "layer": model.layer,
+                                    "version": model.version,
                                     "license": model.license,
                                     "source": source,
                                     "revision": metadata_revision(&revision_input),

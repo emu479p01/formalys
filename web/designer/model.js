@@ -763,12 +763,18 @@ export function buildModelManifestUpdate(appArtifact, modelName, body) {
     if (body.layer === 'ISV' && body.license?.vendor) {
       updated.license = { ...(updated.license || {}), vendor: body.license.vendor };
     }
+    // Not given: kept. Empty: removed.
+    if (body.version !== undefined) {
+      if (body.version) updated.version = body.version;
+      else delete updated.version;
+    }
     nextModels[idx] = updated;
   } else {
     const created = { name: modelName, label: body.label, layer: body.layer };
     if (body.layer === 'ISV' && body.license?.vendor) {
       created.license = { vendor: body.license.vendor };
     }
+    if (body.version) created.version = body.version;
     nextModels.push(created);
   }
   manifest.models = nextModels;
@@ -814,6 +820,7 @@ export function buildWizardArtifacts(wizard) {
   const modelName = String(wizard.modelName || '').trim() || 'core';
   const modelLabel = String(wizard.modelLabel || '').trim() || modelName;
   const layer = wizard.modelLayer || 'DEV';
+  const version = String(wizard.modelVersion || '').trim();
   const prefix = namePrefix(appName);
 
   const appArtifact = {
@@ -822,7 +829,7 @@ export function buildWizardArtifacts(wizard) {
     label: appLabel,
     defaultLocale: wizard.defaultLocale || 'en',
     icon: wizard.appIcon || 'app',
-    models: [{ name: modelName, label: modelLabel, layer }],
+    models: [{ name: modelName, label: modelLabel, layer, ...(version ? { version } : {}) }],
   };
 
   if (wizard.emptyApp) {

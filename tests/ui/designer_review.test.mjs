@@ -141,3 +141,88 @@ test('a failed revalidation keeps the expired or stale state and offers it again
     modalRoot.replaceChildren();
   }
 });
+
+// A review whose draft differs from the server in one field, with a workspace that can be made unreadable.
+function staleReview({ staleAt }) {
+  const state = { broken: null, revision: 'r2', validated: [] };
+  return {
+    state,
+    open: async (ApiError) => {
+      const stale = () => new ApiError(409, 'stale_revision', 'Workspace changed');
+      void openChangeReviewModal({
+        store: {
+          revision: 'r1',
+          validateChangeSet: async (set) => {
+            state.validated.push(set.baseRevision);
+            if (staleAt === 'check' && set.baseRevision !== state.revision) throw stale();
+            return { valid: true, previewId: 'p1', diff: [{ op: 'update', kind: 'table', name: 'T' }] };
+          },
+          applyChangeSet: async () => { throw stale(); },
+          snapshot: async () => {
+            if (state.broken) throw state.broken;
+            return { revision: state.revision, artifacts: [{ name: 'T', kind: 'table', label: 'theirs' }] };
+          },
+          rememberOrphansFromEffects: () => {},
+        },
+        operations: [{ op: 'upsert', kind: 'table', name: 'T', artifact: { name: 'T', kind: 'table', label: 'mine' } }],
+      });
+      await flush();
+      const card = modalRoot.children.at(-1);
+      return {
+        card,
+        find: (id) => card.findAll((n) => n.getAttribute?.('data-testid') === id)[0],
+      };
+    },
+  };
+}
+
+test('a first stale answer whose workspace cannot be read offers to try again', async () => {
+  const { ApiError } = await import('../../web/core/api.js');
+  for (const staleAt of ['check', 'confirm']) {
+    const review = staleReview({ staleAt });
+    if (staleAt === 'confirm') review.state.revision = 'r1';
+    review.state.broken = new TypeError('no connection');
+    const { card, find } = await review.open(ApiError);
+    if (staleAt === 'confirm') {
+      find('btn-confirm-apply').click();
+      await flush();
+    }
+    assert.match(card.textContent, /no connection/, staleAt);
+    assert.equal(find('btn-confirm-apply'), undefined, staleAt);
+    assert.equal(find('stale-revision-compare'), undefined, staleAt);
+    review.state.broken = new ApiError(500, 'internal', 'server broke');
+    find('btn-stale-retry').click();
+    await flush();
+    assert.match(card.textContent, /server broke/, staleAt);
+    review.state.broken = null;
+    find('btn-stale-retry').click();
+    await flush();
+    assert.ok(find('stale-diff-row-label'), staleAt);
+    assert.doesNotMatch(card.textContent, /server broke/, staleAt);
+    modalRoot.replaceChildren();
+  }
+});
+
+test('a stale answer that cannot be compared again keeps the earlier comparison and choices', async () => {
+  const { ApiError } = await import('../../web/core/api.js');
+  const review = staleReview({ staleAt: 'check' });
+  const { card, find } = await review.open(ApiError);
+  find('stale-choice-mine-label').click();
+  review.state.revision = 'r3';
+  review.state.broken = new ApiError(500, 'internal', 'server broke');
+  find('btn-stale-merge').click();
+  await flush();
+  assert.match(card.textContent, /server broke/);
+  assert.ok(find('stale-diff-row-label'));
+  assert.equal(find('stale-choice-mine-label').getAttribute('aria-pressed'), 'true');
+  assert.equal(find('btn-confirm-apply'), undefined);
+  // The action is still there; the server judges the revision again.
+  review.state.broken = null;
+  find('btn-stale-merge').click();
+  await flush();
+  assert.deepEqual(review.state.validated, ['r1', 'r2', 'r2']);
+  assert.equal(find('btn-confirm-apply'), undefined);
+  assert.ok(find('stale-diff-row-label'));
+  assert.doesNotMatch(card.textContent, /server broke/);
+  modalRoot.replaceChildren();
+});
