@@ -4,6 +4,7 @@
  *  - X-Formalys-Update-Id header: SECONDS-HEX (Unix seconds + 32 lowercase hex chars)
  *  - POST /api/updates/apply:    { version, if_current, confirm: true }
  *  - POST /api/updates/rollback: { version, if_current, confirm: true }
+ *  - POST /api/updates/delete:   { version, if_current, confirm: true }
  *  - POST /api/updates/fetch:    { version }
  *  - POST /api/updates/check:    {}
  *  - GET  /api/updates?id=ID:    follows one job until it ends
@@ -24,14 +25,14 @@ const ACTIVE_STATES = ['queued', 'running'];
 const FAILED_STATES = ['failed', 'restored'];
 const KNOWN_PHASES = [
   'queued', 'checking', 'downloading', 'verifying', 'stopping',
-  'snapshot', 'trial', 'restoring', 'done',
+  'snapshot', 'trial', 'restoring', 'deleting', 'done',
 ];
 const KNOWN_ERROR_CODES = [
   'forbidden', 'not_found', 'too_large', 'unsupported_media', 'bad_request',
   'id_expired', 'busy', 'id_conflict', 'stale_selection', 'timeout',
   'unavailable', 'unsupported_protocol', 'storage', 'network', 'verification',
   'incompatible', 'downgrade', 'legacy_target', 'no_space', 'interrupted',
-  'snapshot_failed', 'trial_failed', 'recovery_failed', 'certificates', 'rate_limited',
+  'snapshot_failed', 'trial_failed', 'recovery_failed', 'certificates', 'rate_limited', 'in_use',
 ];
 
 export function randomUpdateId(nowMs = Date.now()) {
@@ -61,6 +62,8 @@ function normalizeStagedEntry(entry) {
     version: entry.version,
     source: typeof entry.source === 'string' ? entry.source : '',
     eligible: entry.eligible === true,
+    // Only staged entries carry it.
+    ...(entry.removable === true ? { removable: true } : {}),
   };
 }
 
@@ -87,7 +90,9 @@ export function normalizeUpdateStatus(statusData) {
   const latest = typeof statusData?.latest?.version === 'string' ? statusData.latest.version : '';
   const job = updateJobOf(statusData);
   const phase = job?.state || statusData?.last_switch?.state || 'idle';
-  return { staged, current, previous, latest, phase };
+  // The runner belongs to the image or kit, so an older one cannot delete.
+  const canDelete = Array.isArray(statusData?.features) && statusData.features.includes('delete_staged');
+  return { staged, current, previous, latest, phase, canDelete };
 }
 
 export function isActiveJob(job) {
@@ -120,7 +125,9 @@ export function imageCommands(version) {
 }
 
 /** The message key for a failed job's error code. Unknown codes use the generic message. */
-export function errorKey(code) {
+export function errorKey(code, op) {
+  // A deletion that finds nothing is about the release, not about the job.
+  if (op === 'delete' && code === 'not_found') return 'ui.settings.updates.err.release_not_found';
   return KNOWN_ERROR_CODES.includes(code)
     ? `ui.settings.updates.err.${code}`
     : 'ui.settings.updates.err.unknown';
@@ -280,7 +287,7 @@ export function mountUpdatesSection(container, { state, notify }) {
     if (job?.state === 'succeeded') {
       progressHost.appendChild(messageBanner('success', t('ui.settings.updates.finished')));
     } else if (FAILED_STATES.includes(job?.state)) {
-      progressHost.appendChild(messageBanner('error', t(errorKey(job.error)), job.error || ''));
+      progressHost.appendChild(messageBanner('error', t(errorKey(job.error, job.op)), job.error || ''));
       if (job.error === 'certificates') progressHost.appendChild(certificateHelp());
     }
   }
@@ -304,9 +311,11 @@ export function mountUpdatesSection(container, { state, notify }) {
     clearNode(actionsHost);
     clearNode(riskHost);
 
-    const { staged, current, previous, latest } = normalizeUpdateStatus(statusData);
+    const { staged, current, previous, latest, canDelete } = normalizeUpdateStatus(statusData);
     const busy = isBusy();
-    const eligibleStaged = staged.filter((s) => s.eligible);
+    // A release that cannot be installed may still be chosen to delete it.
+    const selectable = (s) => s.eligible || (canDelete && s.removable);
+    const selected = staged.find((s) => s.eligible) ?? staged.find(selectable);
 
     summaryHost.appendChild(
       el('dl', { className: 'kv-list' }, [
@@ -332,8 +341,8 @@ export function mountUpdatesSection(container, { state, notify }) {
       ? staged.map((s) => el('option', {
           value: s.version,
           text: s.version,
-          disabled: !s.eligible,
-          selected: s.eligible && s.version === eligibleStaged[0]?.version,
+          disabled: !selectable(s),
+          selected: s === selected,
         }))
       : [el('option', { value: '', text: t('ui.common.none') })]);
 
@@ -355,12 +364,12 @@ export function mountUpdatesSection(container, { state, notify }) {
     });
 
     actionsHost.appendChild(stagedSelect);
-    const canApply = eligibleStaged.length > 0 && Boolean(current);
-    actionsHost.appendChild(
+    const chosen = () => staged.find((s) => s.version === stagedSelect.value);
+    const applyButton = actionsHost.appendChild(
       el('button', {
         type: 'button',
         className: 'btn btn-primary btn-sm',
-        disabled: busy || !canApply,
+        disabled: busy || !current || !selected?.eligible,
         'data-testid': 'btn-updates-apply',
         text: t('ui.settings.updates.applyBtn'),
         onClick: async () => {
@@ -408,6 +417,33 @@ export function mountUpdatesSection(container, { state, notify }) {
       }),
     );
     actionsHost.appendChild(uploadInput);
+    const deleteButton = canDelete ? riskHost.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'btn btn-danger btn-sm',
+        disabled: busy || !current,
+        hidden: !selected?.removable,
+        'data-testid': 'btn-updates-delete',
+        text: t('ui.settings.updates.deleteBtn'),
+        onClick: async () => {
+          const entry = chosen();
+          if (!entry?.removable || !current) return;
+          const ok = await confirmDialog({
+            title: t('ui.settings.updates.deleteBtn'),
+            message: t('ui.settings.updates.deleteConfirm', { version: entry.version }),
+            confirmLabel: t('ui.settings.updates.deleteBtn'),
+            cancelLabel: t('ui.common.cancel'),
+            danger: true,
+          });
+          if (!ok) return;
+          await startJob(postTo('/api/updates/delete', buildUpdateSwitchPayload(entry.version, current)));
+        },
+      }),
+    ) : null;
+    stagedSelect.addEventListener('change', () => {
+      applyButton.disabled = busy || !current || !chosen()?.eligible;
+      if (deleteButton) deleteButton.hidden = !chosen()?.removable;
+    });
     const canRollback = Boolean(previous && previous.eligible && current && previous.version !== current);
     riskHost.appendChild(
       el('button', {

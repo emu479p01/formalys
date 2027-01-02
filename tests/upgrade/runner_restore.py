@@ -454,7 +454,7 @@ class Restore(unittest.TestCase):
         self.grant()
         self.start(FORMALYS_TEST_SECRET="not for children")
         status = self.call("status", {"id": None})
-        self.assertEqual(status["result"]["features"], ["restore"], status)
+        self.assertEqual(status["result"]["features"], ["restore", "delete_staged"], status)
         job = self.run_restore()
         self.check_outcome("backup", "succeeded", None)
         for data in (self.lost, self.damaged):

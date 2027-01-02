@@ -136,6 +136,7 @@ const ROUTES: &[RouteDecl] = &[
     built("POST", "/api/updates/upload", AccessClass::Owner),
     built("POST", "/api/updates/apply", AccessClass::Owner),
     built("POST", "/api/updates/rollback", AccessClass::Owner),
+    built("POST", "/api/updates/delete", AccessClass::Owner),
     // Restoring a backup goes through the same runner.
     built(
         "POST",
